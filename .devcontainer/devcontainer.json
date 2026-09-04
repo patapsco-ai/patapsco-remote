@@ -1,0 +1,51 @@
+{
+  "name": "Patapsco Remote",
+  "image": "harbor.tools.basedweights.com/patapsco.ai/dev-container-polyglot:latest",
+  "features": {
+    "ghcr.io/devcontainers/features/git:1": {}
+  },
+  "runArgs": [
+    "--network=host",
+    "--platform=${localEnv:DOCKER_DEFAULT_PLATFORM:linux/amd64}"
+  ],
+  "containerEnv": {
+    "GITLAB_TOKEN_B64": "${localEnv:GITLAB_TOKEN_B64:}",
+    "GIT_CREDENTIALS_B64": "${localEnv:GIT_CREDENTIALS_B64:}"
+  },
+  "workspaceFolder": "/workspaces/patapsco-remote",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/patapsco-remote,type=bind,consistency=cached",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.shell.linux": "/bin/bash",
+        "terminal.integrated.fontFamily": "MesloLGS NF, FiraCode Nerd Font Mono, JetBrainsMono Nerd Font, monospace",
+        "terminal.integrated.customGlyphs": true,
+        "editor.formatOnSave": true,
+        "typescript.preferences.importModuleSpecifier": "relative",
+        "shellcheck.ignorePatterns": {
+          "**/*.env": true,
+          "**/*.env*": true
+        }
+      },
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "editorconfig.editorconfig",
+        "tamasfe.even-better-toml",
+        "timonwong.shellcheck",
+        "rogalmic.bash-debug",
+        "anthropic.claude-code",
+        "sst-dev.opencode"
+      ]
+    }
+  },
+  "initializeCommand": "cmd.exe /c powershell -NoProfile -Command \"$ErrorActionPreference='SilentlyContinue'; New-Item -ItemType Directory -Force -Path $env:USERPROFILE\\.kube, $env:USERPROFILE\\.claude, $env:USERPROFILE\\.local\\share\\opencode, $env:USERPROFILE\\.local\\state\\opencode, $env:USERPROFILE\\.config\\opencode | Out-Null; if (!(Test-Path $env:USERPROFILE\\.claude.json)) { Set-Content -Path $env:USERPROFILE\\.claude.json -Value '{}' }\" || sh -c 'mkdir -p \"$HOME/.kube\" \"$HOME/.claude\" \"$HOME/.local/share/opencode\" \"$HOME/.local/state/opencode\" \"$HOME/.config/opencode\" && touch \"$HOME/.claude.json\"'",
+  "onCreateCommand": "bash .devcontainer/post-create.sh",
+  "mounts": [
+    "source=${localEnv:HOME}/.claude.json,target=/home/vscode/.claude.json,type=bind",
+    "source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind",
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.local/share/opencode,target=/home/vscode/.local/share/opencode,type=bind",
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.local/state/opencode,target=/home/vscode/.local/state/opencode,type=bind",
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.config/opencode,target=/home/vscode/.config/opencode,type=bind"
+  ]
+}

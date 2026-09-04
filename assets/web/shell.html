@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patapsco Remote</title>
+<link rel="stylesheet" href="/assets/web/theme.css">
+<style>
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 12px; height: 38px; flex: 0 0 auto;
+    background: var(--vscode-sideBarSectionHeader-background);
+    border-bottom: 1px solid var(--vscode-sideBar-border);
+  }
+  .brand {
+    font-weight: 600; font-size: 12px; letter-spacing: .4px;
+    text-transform: uppercase; opacity: .8; white-space: nowrap;
+  }
+  nav { display: flex; gap: 2px; }
+  nav button {
+    background: none; border: none; color: var(--vscode-foreground);
+    font: inherit; padding: 6px 12px; cursor: pointer; opacity: .7;
+    border-bottom: 2px solid transparent;
+  }
+  nav button:hover { opacity: 1; background: var(--vscode-list-hoverBackground); }
+  nav button[aria-current="true"] {
+    opacity: 1; border-bottom-color: var(--vscode-focusBorder);
+  }
+  .spacer { flex: 1; }
+  .status {
+    font-size: 11px; color: var(--vscode-errorForeground);
+    white-space: nowrap; min-height: 1em;
+  }
+  main { position: relative; flex: 1 1 auto; min-height: 0; }
+  iframe {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    border: 0; background: var(--vscode-editor-background);
+  }
+  iframe[hidden] { display: none; }
+</style>
+</head>
+<body data-surface="shell">
+<header>
+  <span class="brand">Patapsco Remote</span>
+  <nav>
+    <button type="button" data-tab="chat" aria-current="true">Agents &amp; Chat</button>
+    <button type="button" data-tab="settings" aria-current="false">Config</button>
+  </nav>
+  <span class="spacer"></span>
+  <span class="status" id="status"></span>
+</header>
+<main>
+       per surface is what lets both keep their own CSP and their own socket. -->
+  <iframe id="frame-chat" src="/ui/chat" title="Agents and chat"></iframe>
+  <iframe id="frame-settings" src="/ui/settings" title="Configuration" hidden></iframe>
+</main>
+<script>
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('nav button'));
+  var statusEl = document.getElementById('status');
+  var messages = {};
+
+  function show(name) {
+    tabs.forEach(function (b) { b.setAttribute('aria-current', String(b.dataset.tab === name)); });
+    ['chat', 'settings'].forEach(function (s) {
+      document.getElementById('frame-' + s).hidden = s !== name;
+    });
+    try { location.hash = name; } catch (err) { /* file:// */ }
+  }
+
+  tabs.forEach(function (b) {
+    b.addEventListener('click', function () { show(b.dataset.tab); });
+  });
+
+  // Both frames report socket health here so one banner covers the app.
+  window.patapscoSetStatus = function (surface, text) {
+    messages[surface] = text || '';
+    var live = Object.keys(messages).map(function (k) { return messages[k]; }).filter(Boolean);
+    statusEl.textContent = live.length ? live[0] : '';
+  };
+
+  show((location.hash || '#chat').slice(1) === 'settings' ? 'settings' : 'chat');
+</script>
+</body>
+</html>

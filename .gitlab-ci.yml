@@ -1,0 +1,142 @@
+stages:
+  - semver
+  - build
+  - distribute
+  - marketplace
+
+variables:
+  BUN_IMAGE: oven/bun:1-alpine
+
+# ============================================================================
+# Component Includes
+# ============================================================================
+include:
+  # Version management
+  - component: $CI_SERVER_FQDN/$CICD_PIPELINE_RESOURCES/cicd-components/simple-version@v1
+    inputs:
+      base-version: "0.1.0"
+      stage: semver
+
+  # Distribute .vsix as OCI artifact (platform-agnostic lib)
+  - component: $CI_SERVER_FQDN/$CICD_PIPELINE_RESOURCES/cicd-components-artefacts/distribute@v1
+    inputs:
+      artefact-type: libs
+      build-job: build
+      stage: distribute
+      pipeline-image: "ghcr.io/oras-project/oras:v1.3.0"
+      registry: "$HARBOR_HOST"
+      repository: "patapsco.ai"
+      work-dir: "$CI_PROJECT_DIR/target/dist"
+      compressed: "false"
+      artefact-name: "patapsco-remote"
+      platform-agnostic: "true"
+
+# ============================================================================
+# Version
+# ============================================================================
+set-version:
+  extends: .set-simple-version
+  interruptible: true
+
+# ============================================================================
+# Build
+# ============================================================================
+build:
+  stage: build
+  image: ${BUN_IMAGE}
+  interruptible: true
+  needs:
+    - job: set-version
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: on_success
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      when: on_success
+    - when: on_success
+  script:
+    - bun install --frozen-lockfile
+    - bunx tsc -p ./ --noEmit || true
+    - bunx esbuild src/extension.ts
+        --bundle
+        --outfile=out/extension.js
+        --external:vscode
+        --format=cjs
+        --platform=node
+        --sourcemap
+    - cp node_modules/@vscode/codicons/dist/codicon.css out/
+    - cp node_modules/@vscode/codicons/dist/codicon.ttf out/
+    - bunx @vscode/vsce package --no-dependencies --skip-license
+        -o patapsco-remote.vsix
+    - mkdir -p target/dist
+    - cp patapsco-remote.vsix target/dist/
+  artifacts:
+    paths:
+      - patapsco-remote.vsix
+      - out/
+      - target/dist/
+    expire_in: 1 week
+
+# ============================================================================
+# Distribute overrides
+# ============================================================================
+distribute-libs:
+  interruptible: true
+  needs:
+    - job: build
+      artifacts: true
+    - job: set-version
+      artifacts: true
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: on_success
+    - when: never
+
+# ============================================================================
+# Publish to VS Code Marketplace
+# ============================================================================
+# Requires CI/CD variable VSCE_PAT (masked + protected): an Azure DevOps
+# Personal Access Token for the `PatapscoAI` publisher with Marketplace
+# > Manage scope. Runs only on tag pipelines and must be triggered manually.
+
+publish:vscode-marketplace:
+  stage: marketplace
+  image: ${BUN_IMAGE}
+  needs:
+    - job: build
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual
+  script:
+    - bunx @vscode/vsce publish
+        --packagePath patapsco-remote.vsix
+        --pat "${VSCE_PAT}"
+        --allow-proposed-apis resolvers
+  environment:
+    name: vscode-marketplace
+    url: https://marketplace.visualstudio.com/items?itemName=PatapscoAI.remote
+
+# ============================================================================
+# Publish to Open VSX Registry
+# ============================================================================
+# Requires CI/CD variable OVSX_PAT (masked + protected): an Open VSX access
+# token for the `PatapscoAI` namespace. The namespace must exist first —
+# see the one-time `ovsx create-namespace` step in docs/development.md.
+
+publish:open-vsx:
+  stage: marketplace
+  image: ${BUN_IMAGE}
+  needs:
+    - job: build
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: manual
+  script:
+    - bunx ovsx publish patapsco-remote.vsix --pat "${OVSX_PAT}"
+  environment:
+    name: open-vsx
+    url: https://open-vsx.org/extension/PatapscoAI/remote

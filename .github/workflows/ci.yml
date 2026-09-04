@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc -p ./ --noEmit
+      - run: bunx eslint src
+      - run: bunx vitest run
+      - run: bun run bundle && bun run copy-assets && bun run bundle:web
+      - run: bunx @vscode/vsce package --no-dependencies --skip-license -o patapsco-remote.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patapsco-remote-vsix
+          path: patapsco-remote.vsix
+
+  # Disabled: publishing is click-ops for now. To enable, set the repo secret
+  # VSCE_PAT (Azure DevOps PAT, Marketplace > Manage, publisher PatapscoAI)
+  # and change `if` to: startsWith(github.ref, 'refs/tags/')
+  publish-vscode-marketplace:
+    if: ${{ false }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: vscode-marketplace
+      url: https://marketplace.visualstudio.com/items?itemName=PatapscoAI.remote
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: patapsco-remote-vsix
+      - uses: oven-sh/setup-bun@v2
+      - run: >
+          bunx @vscode/vsce publish
+          --packagePath patapsco-remote.vsix
+          --pat "$VSCE_PAT"
+          --allow-proposed-apis resolvers
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+  # Disabled: same as above. Requires secret OVSX_PAT for the PatapscoAI
+  # namespace (namespace must exist first — see docs/development.md).
+  publish-open-vsx:
+    if: ${{ false }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: open-vsx
+      url: https://open-vsx.org/extension/PatapscoAI/remote
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: patapsco-remote-vsix
+      - uses: oven-sh/setup-bun@v2
+      - run: bunx ovsx publish patapsco-remote.vsix --pat "$OVSX_PAT"
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
