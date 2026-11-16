@@ -22,6 +22,19 @@ Install a specific version:
 curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash -s -- --version 0.1.0
 ```
 
+Install a draft build — a merge request's, not on `main` yet — by its branch
+(that branch's newest build) or by a commit (8 or more characters):
+
+```bash
+curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash -s -- --revision feature/zip-ties
+curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash -s -- --revision 869b9a9f
+```
+
+`--revision` reads the snapshot builds (`patapsco.ai-libs-snapshots/patapsco-remote`);
+`--snapshot --version <tag>` names any of their tags directly. A draft is always
+installed, whatever version is there; the last line names the build's commit.
+To go back to the release, run the script without options.
+
 Uninstall:
 
 ```bash
@@ -29,7 +42,8 @@ curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsc
 ```
 
 The script resolves the latest semver tag from Harbor, pulls the `.vsix` out of
-the OCI artifact, and hands it to `code --install-extension`. It reads
+the OCI artifact, checks it against the `.sha256` published beside it, and hands
+it to `code --install-extension`. It reads
 `HARBOR_USER`/`HARBOR_PASS` if the registry requires authentication, and
 supports `--debug` and `--yes`.
 
@@ -58,6 +72,8 @@ window's own terminal, which belongs to the remote — see
 ## Where builds come from
 
 `main` pipelines publish the `.vsix` to Harbor under
-`patapsco.ai-libs/patapsco-remote`. Tag pipelines additionally expose manual
+`patapsco.ai-libs/patapsco-remote`; merge request pipelines publish theirs under
+`patapsco.ai-libs-snapshots/patapsco-remote`, tagged with the commit's first 8
+characters and `<branch slug>-latest`. Tag pipelines additionally expose manual
 jobs to publish to the VS Code Marketplace and Open VSX — see
 [development.md](development.md#releasing).

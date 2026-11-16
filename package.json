@@ -2,7 +2,7 @@
   "name": "remote",
   "displayName": "Patapsco Remote - Dev Pods & Agents",
   "description": "Remote development in Kubernetes pods via Patapsco AI Platform",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "PatapscoAI",
   "license": "Apache-2.0",
   "icon": "assets/icon.png",
@@ -29,7 +29,6 @@
       "restrictedConfigurations": [
         "patapscoRemote.serverUrl",
         "patapscoRemote.vscodeServerBundlePath",
-        "patapscoRemote.chat.acpUrl",
         "patapscoRemote.chat.acpPermissionPolicy"
       ]
     }
@@ -70,18 +69,6 @@
         "title": "Connect in New Window",
         "category": "Patapsco Remote",
         "icon": "$(link-external)"
-      },
-      {
-        "command": "patapscoRemote.openAgentTerminal",
-        "title": "Open Agent Terminal",
-        "category": "Patapsco Remote",
-        "icon": "$(terminal)"
-      },
-      {
-        "command": "patapscoRemote.chatWithAgent",
-        "title": "Open Agent Chat",
-        "category": "Patapsco Remote",
-        "icon": "$(comment-discussion)"
       },
       {
         "command": "patapscoRemote.openAgentChat",
@@ -130,6 +117,54 @@
         "title": "Reset Agent Permissions for Local Access",
         "category": "Patapsco Remote",
         "icon": "$(shield)"
+      },
+      {
+        "command": "patapscoRemote.zt.openThread",
+        "title": "Open Main Thread",
+        "category": "Patapsco Remote",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "patapscoRemote.zt.newChat",
+        "title": "New Chat with Agent",
+        "category": "Patapsco Remote",
+        "icon": "$(add)"
+      },
+      {
+        "command": "patapscoRemote.zt.openChat",
+        "title": "Open Chat",
+        "category": "Patapsco Remote",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "patapscoRemote.zt.openGroup",
+        "title": "Open Huddle",
+        "category": "Patapsco Remote",
+        "icon": "$(organization)"
+      },
+      {
+        "command": "patapscoRemote.zt.artifacts",
+        "title": "Artifacts",
+        "category": "Patapsco Remote",
+        "icon": "$(files)"
+      },
+      {
+        "command": "patapscoRemote.zt.terminal",
+        "title": "Open Agent Terminal",
+        "category": "Patapsco Remote",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "patapscoRemote.zt.agentTerminal",
+        "title": "Open Agent Terminal (Main Thread)",
+        "category": "Patapsco Remote",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "patapscoRemote.projects.refresh",
+        "title": "Refresh Projects",
+        "category": "Patapsco Remote",
+        "icon": "$(refresh)"
       }
     ],
     "viewsContainers": {
@@ -151,6 +186,10 @@
         {
           "id": "patapscoRemote.list",
           "name": "Deployments"
+        },
+        {
+          "id": "patapscoRemote.projects",
+          "name": "Projects"
         },
         {
           "id": "patapscoRemote.settings",
@@ -185,6 +224,11 @@
         {
           "command": "patapscoRemote.refreshAgentChat",
           "when": "view == patapscoRemote.chatDock",
+          "group": "navigation"
+        },
+        {
+          "command": "patapscoRemote.projects.refresh",
+          "when": "view == patapscoRemote.projects",
           "group": "navigation"
         },
         {
@@ -225,16 +269,6 @@
           "group": "inline"
         },
         {
-          "command": "patapscoRemote.chatWithAgent",
-          "when": "view == patapscoRemote.list && viewItem =~ /^agent-.*chat/",
-          "group": "inline"
-        },
-        {
-          "command": "patapscoRemote.openAgentTerminal",
-          "when": "view == patapscoRemote.list && viewItem =~ /^agent-.*terminal/",
-          "group": "inline"
-        },
-        {
           "command": "patapscoRemote.connect",
           "when": "view == patapscoRemote.list && viewItem == devpod-running",
           "group": "1_connect@1"
@@ -252,16 +286,6 @@
         {
           "command": "patapscoRemote.connectNewWindow",
           "when": "view == patapscoRemote.list && viewItem == workspace-running",
-          "group": "1_connect@2"
-        },
-        {
-          "command": "patapscoRemote.chatWithAgent",
-          "when": "view == patapscoRemote.list && viewItem =~ /^agent-.*chat/",
-          "group": "1_connect@1"
-        },
-        {
-          "command": "patapscoRemote.openAgentTerminal",
-          "when": "view == patapscoRemote.list && viewItem =~ /^agent-.*terminal/",
           "group": "1_connect@2"
         },
         {
@@ -277,6 +301,41 @@
         {
           "command": "patapscoRemote.create",
           "when": "view == patapscoRemote.list && viewItem == category-devpods",
+          "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.newChat",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-agent/",
+          "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.openThread",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-agent/",
+          "group": "1_connect@1"
+        },
+        {
+          "command": "patapscoRemote.zt.newChat",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-agent/",
+          "group": "1_connect@2"
+        },
+        {
+          "command": "patapscoRemote.zt.openChat",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-chat/",
+          "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.artifacts",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-chat/",
+          "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.agentTerminal",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-agent.*-terminal$/",
+          "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.openGroup",
+          "when": "view == patapscoRemote.list && viewItem == zt-group",
           "group": "inline"
         }
       ]
@@ -321,7 +380,7 @@
             "Always send the ARMv7 (hard-float) server build."
           ],
           "default": "auto",
-          "description": "Target Linux architecture for downloaded VS Code Server bundles. Leave on 'auto' unless the remote reports an architecture that maps wrong \u2014 a mismatch fails at connect with 'Exec format error'."
+          "description": "Target Linux architecture for downloaded VS Code Server bundles. Leave on 'auto' unless the remote reports an architecture that maps wrong — a mismatch fails at connect with 'Exec format error'."
         },
         "patapscoRemote.serverBundleQuality": {
           "type": "string",
@@ -332,71 +391,7 @@
           "type": "number",
           "default": 10,
           "minimum": 0,
-          "description": "How often (seconds) to poll resource status so phases update live (e.g. Creating \u2192 Ready). Set 0 to disable. Changes apply on reload."
-        },
-        "patapscoRemote.terminalLocation": {
-          "type": "string",
-          "enum": [
-            "chat",
-            "panel"
-          ],
-          "enumDescriptions": [
-            "Embed agent terminals as a tab inside the Agent Chat panel.",
-            "Open agent terminals in the integrated terminal panel."
-          ],
-          "default": "chat",
-          "description": "Where agent terminals open."
-        },
-        "patapscoRemote.terminalScrollback": {
-          "type": "number",
-          "default": 1000,
-          "minimum": 100,
-          "description": "Lines of scrollback the embedded terminal retains. Lower values make resize reflow and reconnect catch-up faster on long-running sessions."
-        },
-        "patapscoRemote.terminalReplayKiB": {
-          "type": "number",
-          "enum": [
-            16,
-            32,
-            64,
-            128,
-            256
-          ],
-          "default": 32,
-          "description": "How much recent output (KiB) the in-pod pty-bridge replays from its ring buffer when an agent terminal connects, so you land on recent context instead of a blank screen. The server clamps to 16\u2013256 KiB. Applies to every agent terminal."
-        },
-        "patapscoRemote.chat.acpUrl": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Pin an ACP WebSocket endpoint (`wss://\u2026`) instead of probing the platform BFF. Use this for an agent whose gateway you have exposed yourself. `http(s)://` is rewritten to `ws(s)://`."
-        },
-        "patapscoRemote.chat.acpTransport": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "websocket",
-            "http"
-          ],
-          "enumDescriptions": [
-            "Use the transports the deployment declares, in the order it declares them.",
-            "Force the WebSocket transport.",
-            "Force the Streamable HTTP transport."
-          ],
-          "default": "auto",
-          "markdownDescription": "Which ACP transport to use. `auto` follows the deployment's declared `transports` and falls back to WebSocket when it declares none. The two fail differently \u2014 WebSocket fails at the upgrade, HTTP fails per request \u2014 so pin one when diagnosing a connection."
-        },
-        "patapscoRemote.chat.acpProtocolVersion": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "1"
-          ],
-          "enumDescriptions": [
-            "Advertise the draft v2 and use whatever the agent answers with. A v1 agent answers 1 and nothing changes.",
-            "Never advertise the draft. Use this if an agent rejects the handshake."
-          ],
-          "default": "auto",
-          "markdownDescription": "Highest ACP protocol version to advertise at `initialize`. **v2 is a draft** (`2.0.0-alpha`): it replaces `session/load` with `session/resume`, renames the capability and info fields, and folds tool-call creation into `tool_call_update`. Both versions are spoken, and the agent chooses \u2014 so `auto` is safe against v1 agents, which answer 1."
+          "description": "How often (seconds) to poll dev pods and agent workspaces. Zip Ties servers update live over their feed and are not polled while it is connected. Set 0 to disable. Changes apply on reload."
         },
         "patapscoRemote.chat.acpCwd": {
           "type": "string",
@@ -431,7 +426,7 @@
             "Refuse every request. The agent is told the tool call was cancelled."
           ],
           "default": "allow_once",
-          "markdownDescription": "How to answer an ACP agent\u2019s `session/request_permission`. Only applies on the ACP path, and only to tools the agent asks about \u2014 hermes runs its own pod-side tools unprompted. What an agent may do on **this** machine is governed by `#patapscoRemote.chat.editorAccess#` instead."
+          "markdownDescription": "How to answer an ACP agent’s `session/request_permission`. Only applies on the ACP path, and only to tools the agent asks about — hermes runs its own pod-side tools unprompted. What an agent may do on **this** machine is governed by `#patapscoRemote.chat.editorAccess#` instead."
         }
       }
     }
@@ -452,7 +447,8 @@
     "bundle:web": "esbuild src/web/cli.ts --bundle --outfile=out/web/cli.js --format=cjs --platform=node --target=node20 --sourcemap",
     "web": "npm run bundle:web && npm run copy-assets && node out/web/cli.js --verbose",
     "comments": "python3 scripts/check_comments.py",
-    "test:ui": "npm run bundle:web && npm run copy-assets && node test/ui/smoke.mjs"
+    "test:ui": "npm run bundle:web && npm run copy-assets && node test/ui/smoke.mjs",
+    "test:ui:zt": "npm run bundle:web && npm run copy-assets && node test/ui/zipties.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

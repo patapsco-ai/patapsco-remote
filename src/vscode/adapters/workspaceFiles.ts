@@ -34,6 +34,10 @@ export function workspaceFiles(roots: WorkspaceRoot[]): LocalFiles {
       return new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
     },
 
+    readBytes(absolutePath) {
+      return Promise.resolve(vscode.workspace.fs.readFile(toUri(roots, absolutePath)));
+    },
+
     async write(absolutePath, content) {
       const uri = toUri(roots, absolutePath);
       const edit = new vscode.WorkspaceEdit();

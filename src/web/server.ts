@@ -172,7 +172,6 @@ function chatDocument(): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src ws: wss:; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';">
 <title>Agents</title>
-<link rel="stylesheet" href="${v('xterm.css')}">
 <link rel="stylesheet" href="/assets/web/theme.css">
 <link rel="stylesheet" href="/assets/chat/chat.css">
 <link rel="stylesheet" href="${v('highlight-github-dark.css')}">
@@ -185,8 +184,6 @@ function chatDocument(): string {
 <script src="${v('hljs-dockerfile.min.js')}"></script>
 <script src="${v('hljs-hcl.min.js')}"></script>
 <script src="${v('hljs-properties.min.js')}"></script>
-<script src="${v('xterm.js')}"></script>
-<script src="${v('xterm-addon-fit.js')}"></script>
 <script src="/assets/chat/chat.js"></script>
 </body></html>`;
 }

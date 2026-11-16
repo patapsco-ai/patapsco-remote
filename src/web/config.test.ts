@@ -20,7 +20,7 @@ describe('FileSettings', () => {
     const s = await new FileSettings(root).all();
     expect(s).toMatchObject({
       defaultNamespace: '',
-      chatAcpPermissionPolicy: 'allow_once', terminalReplayKiB: 32,
+      chatAcpPermissionPolicy: 'allow_once',
     });
   });
 
@@ -34,18 +34,6 @@ describe('FileSettings', () => {
     await s.set('defaultNamespace', 'team-a');
     await s.set('defaultImage', 'ghcr.io/x:1');
     expect(await s.all()).toMatchObject({ defaultNamespace: 'team-a', defaultImage: 'ghcr.io/x:1' });
-  });
-
-  it('coerces numeric settings', async () => {
-    const s = new FileSettings(root);
-    await s.set('terminalScrollback', '5000');
-    expect((await s.all()).terminalScrollback).toBe(5000);
-  });
-
-  it('falls back to the default for an unusable number', async () => {
-    const s = new FileSettings(root);
-    await s.set('terminalReplayKiB', 'not-a-number');
-    expect((await s.all()).terminalReplayKiB).toBe(32);
   });
 
   it('ignores a key it does not own', async () => {

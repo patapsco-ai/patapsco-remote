@@ -31,7 +31,6 @@ calibration — all of them one or two lines:
   KV cache.
 - Tool-call accumulators key on `(round, index)`, because a server-side loop
   restarts `index` at 0 each round.
-- `makeReasoningWrapper` callers must emit `flush()` at end-of-stream.
 - The relay must add `connect-src` to the settings CSP, or the panel renders and
   silently never receives state.
 
@@ -39,8 +38,8 @@ Each names something a future edit would otherwise break. Nothing else did.
 
 What never earns its place:
 
-- Restating what the next line says. If the call is `parseThinking(raw)`, do not
-  write "parse the thinking blocks".
+- Restating what the next line says. If the call is `toolResultText(call)`, do not
+  write "the text of the tool's result".
 - Naming the block. A group of `--vscode-*` variables does not need a comment
   saying these are the theme variables.
 - Background, history, rationale, or measurements. Why an upstream behaves a
@@ -92,9 +91,7 @@ Hexagonal, and the boundary is enforced:
   `BaseApiClient.fetch` so per-server TLS applies in one place.
 
 Two hosts run the same core, so anything host-agnostic belongs in `core` and not
-in one of them. A field added to the persisted transcript must go through
-`serializeForStorage` — the guard test fails otherwise, and the failure it
-prevents only shows up after a reload.
+in one of them. Chat transcripts are the zip-ties gateway's, not this client's.
 
 ## Conventions that cost an iteration if skipped
 

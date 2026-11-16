@@ -17,3 +17,7 @@ getting-started instructions live in the [project README](../README.md).
 - **[acp.md](acp.md)** — How the client drives an agent over ACP: transports,
   session continuity across machines, and the local-access bridge with its
   permission gate.
+- **[zip-ties.md](zip-ties.md)** — Agent chat through zip-ties, on a gateway or
+  behind the platform: setup, what the tree lists, chat over its
+  session-per-socket ACP surface, several windows on one chat, editor
+  delegation, groups and collaborations, what the platform still needs.

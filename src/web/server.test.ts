@@ -192,9 +192,8 @@ describe('bridge socket', () => {
     const state = frames.find((f) => f.type === 'state');
     expect(state).toBeDefined();
     const s = state!.state as Record<string, unknown>;
-    expect(s).toMatchObject({ agents: [], messages: [], selected: null, streaming: false, inWorkspace: true });
+    expect(s).toMatchObject({ agents: [], messages: [], selected: null, streaming: false });
     expect(s).toHaveProperty('sessions');
-    expect(s).toHaveProperty('terminalScrollback');
   });
 
   it('answers the settings surface `getState` with settings and servers', async () => {

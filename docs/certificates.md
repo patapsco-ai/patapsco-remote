@@ -27,7 +27,7 @@ openssl s_client -connect <host>:443 -servername <host> -showcerts </dev/null
 
 Both live per server in the settings view and are stored on that server's
 credential, so enabling one for a dev platform never affects another server.
-They apply to API calls, dev-pod and workspace tunnels, and agent terminals,
+They apply to API calls, dev-pod and workspace tunnels, and zip-ties sockets,
 because the HTTP transport and the `ws` clients resolve the same options.
 
 ### CA certificate (preferred)

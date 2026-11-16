@@ -1,49 +1,31 @@
 import * as vscode from 'vscode';
-import {
-  AgentDeploymentClient,
-  AgentDeploymentListClient,
-  type AgentDeployment,
-} from './api.js';
-import { mergeTrailEntry } from './core/chat/trail.js';
-import { serializeForStorage } from './core/chat/replay.js';
-import type { PermissionPolicy } from './core/acp/client.js';
-import { AcpUnreachable, acpReachable, availableCommands, onAvailableCommands, releaseAcpSession, runAgentTurn, seedAvailableCommands, warmAgentSession, type DriverConfig } from './agentDriver.js';
-import { refreshFromAgent, syncRemoteSessions } from './sessionSync.js';
-import { declaredAcp, type TransportPreference } from './core/acp/discover.js';
-import type { AcpVersion, AvailableCommand } from './core/acp/protocol.js';
-import type { Attachment, PanelMessage, ToolCallView, TrailGroup } from './core/chat/types.js';
-import { findCredential, getServerUrls, type Credential } from './credentials.js';
-import { listAgentsForWorkspaceAuthority, pickAgent, isChatCapable, isTerminalCapable, type ResolvedAgent } from './workspaceAgents.js';
-import { openAgentDeploymentTerminal, terminalReplayBytes } from './agentTerminal.js';
-import { SessionStore, type SessionIndexEntry } from './sessionStore.js';
-import { TerminalBridge } from './terminalBridge.js';
+import { isEditorDelegation, type PermissionPolicy } from './core/acp/client.js';
+import type { RequestPermissionRequest } from './core/acp/protocol.js';
+import type { AvailableCommand } from './core/acp/protocol.js';
+import type { Attachment, PanelMessage } from './core/chat/types.js';
+import type { ZtDeployment } from './zipties/api.js';
+import { showArtifacts } from './zipties/artifactsPanel.js';
+import { reachZipTies } from './zipties/resolve.js';
+import { deploymentsOf } from './zipties/feed.js';
+import { ZtChatController } from './zipties/controller.js';
+import { openAgentTerminal } from './zipties/terminal.js';
+import { listAgentsForWorkspaceAuthority, isChatCapable, resolveZtAgent, type ResolvedAgent } from './workspaceAgents.js';
+import { findCredential, forgetAgent, getServerUrls } from './credentials.js';
+import { AskQueue } from './zipties/asks.js';
 import { buildLocalAccess, localRoots, servesLocalAccess } from './vscode/adapters/localAccess.js';
-import { bypassState, setBypass } from './vscode/adapters/localConsent.js';
+import { bypassState, isWorkspaceShared, setBypass, setWorkspaceShared } from './vscode/adapters/localConsent.js';
 import { debug, info, warn, error as logError } from './log.js';
-
-interface EmbeddedTerminal { id: string; label: string; namespace: string; name: string; }
 
 type ChatEvent =
   | { type: 'state' }
-  | { type: 'patch'; sessionId?: string; message: PanelMessage }
-  | { type: 'term'; id: string; data: string }
-  | { type: 'termExit'; id: string; code: number }
-  | { type: 'focusTerm'; id: string };
+  | { type: 'patch'; sessionId?: string; message: PanelMessage };
 
 class ChatSession {
   selected: ResolvedAgent | undefined;
   candidates: ResolvedAgent[] = [];
-  store: SessionStore | undefined;
-  sessionId: string | undefined;
-  sessions: SessionIndexEntry[] = [];
-  messages: PanelMessage[] = [];
-  turn: { sessionId: string | undefined; messages: PanelMessage[]; abort: AbortController } | undefined;
-  status: { kind: string; detail?: string } = { kind: 'probing' };
-  quietSeconds: number | null = null;
-  protocol: 'acp' | 'chat' | undefined;
   commands: AvailableCommand[] = [];
-  terminals: EmbeddedTerminal[] = [];
-  bridges = new Map<string, TerminalBridge>();
+  /** Drives the chat with the selected zip-ties agent. */
+  zt: ZtChatController | undefined;
   private listeners = new Set<(e: ChatEvent) => void>();
 
   subscribe(fn: (e: ChatEvent) => void): () => void {
@@ -52,77 +34,130 @@ class ChatSession {
   }
   emitState(): void { for (const fn of this.listeners) fn({ type: 'state' }); }
   emitPatch(message: PanelMessage, sessionId?: string): void { for (const fn of this.listeners) fn({ type: 'patch', sessionId, message }); }
-  emitTerm(id: string, data: string): void { for (const fn of this.listeners) fn({ type: 'term', id, data }); }
-  emitTermExit(id: string, code: number): void { for (const fn of this.listeners) fn({ type: 'termExit', id, code }); }
-  emitFocusTerm(id: string): void { for (const fn of this.listeners) fn({ type: 'focusTerm', id }); }
-
-  partition(a: ResolvedAgent): string {
-    return `${a.serverHost}/${a.agent.namespace}/${a.agent.name}`;
-  }
-  async refreshSessions(): Promise<void> {
-    this.sessions = this.store ? await this.store.listSessions() : [];
-  }
 }
 
 const session = new ChatSession();
+let chatExtensionUri: vscode.Uri | undefined;
+// the conversation each agent showed last: switching back to an agent reopens it, across restarts too
+let lastViewed: vscode.Memento | undefined;
+const LAST_VIEWED = 'patapscoRemote.lastViewedChat';
 
-onAvailableCommands((key, commands) => {
-  if (!session.selected || agentKey(session.selected) !== key) return;
-  session.commands = commands;
-  session.emitState();
-  void session.store?.saveCommands(commands).catch((err) => debug(`could not cache slash commands: ${String(err)}`));
-});
+export function rememberChatsIn(memento: vscode.Memento): void {
+  lastViewed = memento;
+}
 
-async function selectAgent(resolved: ResolvedAgent): Promise<void> {
-  session.selected = resolved;
-  session.protocol = undefined;
-  session.status = { kind: resolved.agent.acp ? 'ready' : 'pending', detail: resolved.agent.phase };
-  session.store = new SessionStore(session.partition(resolved));
-  const key = agentKey(resolved);
-  session.commands = availableCommands(key) ?? await session.store.loadCommands();
-  seedAvailableCommands(key, session.commands);
-  try {
-    const active = await session.store.ensureActiveSession();
-    session.sessionId = active.sessionId;
-    session.messages = active.transcript as PanelMessage[];
-    await session.refreshSessions();
-  } catch (err) {
-    logError('Failed to open session store', err);
-    session.sessionId = undefined;
-    session.messages = [];
-  }
-  session.emitState();
-  if (!session.commands.length) void withDriver(session.sessionId, warmAgentSession);
-  await syncSessions();
+function lastChat(key: string): string | undefined {
+  return lastViewed?.get<Record<string, string>>(LAST_VIEWED, {})[key];
+}
+
+function noteChat(key: string, sessionId: string | null | undefined): void {
+  if (!lastViewed || !sessionId || lastChat(key) === sessionId) return;
+  void lastViewed.update(LAST_VIEWED, { ...lastViewed.get<Record<string, string>>(LAST_VIEWED, {}), [key]: sessionId });
 }
 
 function agentKey(a: ResolvedAgent): string {
-  return `${a.serverHost}/${a.agent.namespace}/${a.agent.name}`;
+  return `${a.serverHost}/zt/${a.dep.id}`;
 }
 
 function canChat(a: ResolvedAgent): boolean {
-  return isChatCapable(a) && acpReachable(agentKey(a));
+  return isChatCapable(a);
 }
 
-function inAgentWorkspace(): boolean {
-  const a = vscode.env.remoteAuthority;
-  return !!a && a.includes('ws~');
+function acpPermissionPolicy(): PermissionPolicy {
+  const v = vscode.workspace.getConfiguration('patapscoRemote').get<string>('chat.acpPermissionPolicy', 'allow_once');
+  return v === 'ask' || v === 'deny' ? v : 'allow_once';
 }
 
-async function connectAgentWorkspace(a: ResolvedAgent, newWindow: boolean): Promise<void> {
-  const sessionId = a.agent.session_id;
-  const name = a.agent.workspace_name;
-  if (!sessionId || !name) {
-    void vscode.window.showWarningMessage(`Agent ${a.agent.name} is not attached to a connectable workspace.`);
+async function selectAgent(resolved: ResolvedAgent): Promise<void> {
+  const dep = resolved.dep;
+  if (session.zt && session.zt.agent.id === dep.id && session.zt.api.host === resolved.serverHost) {
+    session.selected = resolved;
+    session.zt.agent.status = dep.status;
+    session.emitState();
     return;
   }
-  await vscode.commands.executeCommand('patapscoRemote.connectAgentWorkspace', {
-    sessionId, name, serverHost: a.serverHost, serverUrl: a.serverUrl, newWindow,
+  const { client: api, reason } = await reachZipTies(resolved.serverUrl);
+  if (!api) {
+    void vscode.window.showWarningMessage(`zip-ties is not reachable on ${resolved.serverHost}${reason ? `: ${reason}` : ''}.`);
+    return;
+  }
+  session.zt?.dispose();
+  session.selected = resolved;
+  session.commands = [];
+  const key = agentKey(resolved);
+  const controller = new ZtChatController(api, dep, () => ({
+    cwd: vscode.workspace.getConfiguration('patapscoRemote').get<string>('chat.acpCwd') || localRoots()[0] || '/workspace',
+    permissionPolicy: acpPermissionPolicy(),
+    windowId: vscode.env.sessionId,
+    localAccess: isWorkspaceShared(key)
+      ? buildLocalAccess(key, dep.name, { serverHost: resolved.serverHost }, () => session.zt?.snapshot().sessionId ?? undefined)
+      : undefined,
+    askPermission: (req) => askZtPermission(dep.name, req),
+    askElicitation: (req, _rid, gone) => { revealChat(); return asks.ask(dep.name, req, gone); },
+  }), {
+    onState: () => {
+      if (session.zt !== controller) return;
+      noteChat(key, controller.snapshot().sessionId);
+      session.emitState();
+    },
+    onPatch: (sid, m) => { if (session.zt === controller) session.emitPatch(m, sid); },
+    onCommands: (commands) => { if (session.zt === controller) { session.commands = commands; session.emitState(); } },
   });
+  session.zt = controller;
+  session.emitState();
+  const last = lastChat(key);
+  if (last) {
+    await controller.refreshSessions();
+    if (session.zt === controller && !controller.snapshot().sessionId && controller.sessions.some((x) => x.id === last)) {
+      await controller.openSession(last);
+    }
+  }
 }
+
+/** Editor delegation is a human decision every time (16); anything else follows the permission policy. */
+async function askZtPermission(agentName: string, req: RequestPermissionRequest): Promise<string | null> {
+  const options = (req.options || []).map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }));
+  const title = req.toolCall?.title || req.toolCall?.toolCallId || 'a tool call';
+  if (!isEditorDelegation(req)) return askPermission(title, options);
+  const raw = (req.toolCall?.rawInput ?? {}) as { worker?: string; role?: string; tools?: string[] };
+  const allow = options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') ?? options[0];
+  const reject = options.find((o) => o.kind?.startsWith('reject'));
+  if (!allow) return null;
+  const choice = await vscode.window.showWarningMessage(
+    title,
+    {
+      modal: true,
+      detail: `A sub-agent of ${agentName}${raw.role ? ` (${raw.role})` : ''} asks to use this editor's tools: ${(raw.tools || []).join(', ') || 'files and terminals'}.\n\n`
+        + 'While allowed, its reads, writes and commands arrive here exactly like the agent\'s own and are gated by the same prompts. Revoke at any time from the banner in the chat.',
+    },
+    allow.name,
+    ...(reject ? [reject.name] : []),
+  );
+  if (choice === allow.name) return allow.optionId;
+  return reject && choice === reject.name ? reject.optionId : null;
+}
+
+async function askPermission(title: string, options: Array<{ optionId: string; name: string }>): Promise<string | null> {
+  if (!options.length) return null;
+  const picked = await vscode.window.showQuickPick(
+    options.map((o) => ({ label: o.name, optionId: o.optionId })),
+    { title: `Agent wants to run: ${title}`, placeHolder: 'Choose how to respond' },
+  );
+  return picked ? picked.optionId : null;
+}
+
+/** ACP form elicitation (`elicitation/create`): one prompt per field, VS Code's own inputs. */
+/** Agents' questions are cards in the chat, answered there (the panel comes forward when one arrives). */
+const asks = new AskQueue(() => session.emitState());
 
 export function notifyChatState(): void {
   session.emitState();
+}
+
+let agentsTimer: ReturnType<typeof setTimeout> | undefined;
+function agentsChanged(): void {
+  clearTimeout(agentsTimer);
+  agentsTimer = setTimeout(() => { void refreshAgents(); }, 200);
 }
 
 export async function refreshAgents(): Promise<void> {
@@ -133,8 +168,10 @@ export async function refreshAgents(): Promise<void> {
   session.candidates = all;
   if (session.selected) {
     const k = agentKey(session.selected);
-    session.selected = all.find(a => agentKey(a) === k);
+    session.selected = all.find((a) => agentKey(a) === k);
     if (session.selected) { session.emitState(); return; }
+    session.zt?.dispose();
+    session.zt = undefined;
   }
   const chatable = all.filter(canChat);
   if (chatable.length === 1) { await selectAgent(chatable[0]); return; }
@@ -148,31 +185,33 @@ async function listAllAgents(): Promise<ResolvedAgent[]> {
     const cred = await findCredential(serverUrl);
     if (!cred) continue;
     const host = new URL(serverUrl).host;
+    // a server restarting (the local gateway reconnecting) keeps the agents it had, as the tree does, until it answers
+    const previous = session.candidates.filter((c) => c.serverHost === host);
     try {
-      const deps = await new AgentDeploymentListClient(serverUrl, cred).list();
-      for (const agent of deps) all.push({ agent, serverUrl, serverHost: host });
+      const zt = await reachZipTies(serverUrl, cred);
+      if (!zt.client) {
+        all.push(...previous);
+        continue;
+      }
+      const deployments = await deploymentsOf(zt.client, agentsChanged);
+      if (cred.agent && !deployments.some((d) => d.id === cred.agent && d.status !== 'gone')) {
+        warn(`the remembered agent ${cred.agent} is not deployed on ${host}; forgetting it`);
+        await forgetAgent(cred.server);
+      }
+      for (const dep of deployments) all.push(resolveZtAgent(dep, serverUrl, host));
     } catch (err) {
-      warn(`listAllAgents: ${host}: ${err instanceof Error ? err.message : String(err)}`);
+      warn(`listAllAgents: ${host}: ${err instanceof Error ? err.message : String(err)}; keeping its ${previous.length} agents`);
+      all.push(...previous);
     }
   }
   return all;
-}
-
-async function selectOrOpenAgent(picked: ResolvedAgent): Promise<void> {
-  if (canChat(picked)) { await selectAgent(picked); return; }
-  if (isTerminalCapable(picked)) {
-    info(`Agent ${picked.agent.name} has no chat gateway — opening its terminal`);
-    await routeTerminal(picked.serverUrl, picked.serverHost, picked.agent.namespace, picked.agent.name);
-    return;
-  }
-  void vscode.window.showWarningMessage(`Agent ${picked.agent.name} has no chat gateway or terminal available.`);
 }
 
 export class AgentChatViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'patapscoRemote.chat';
   public static readonly dockViewType = 'patapscoRemote.chatDock';
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(private readonly extensionUri: vscode.Uri) { chatExtensionUri = extensionUri; }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     webviewView.webview.options = { enableScripts: true, localResourceRoots: [this.extensionUri] };
@@ -186,55 +225,79 @@ function revealChat(): void {
   void vscode.commands.executeCommand('patapscoRemote.chatDock.focus');
 }
 
-export function openChatForAgent(_extensionUri: vscode.Uri, serverUrl: string, serverHost: string, agent: AgentDeployment): void {
-  const resolved: ResolvedAgent = { agent, serverUrl, serverHost };
-  void selectAgent(resolved);
-  session.candidates = [resolved, ...session.candidates.filter(c => c.agent.name !== agent.name)];
+async function selectZt(serverUrl: string, serverHost: string, dep: ZtDeployment): Promise<ZtChatController | undefined> {
+  const resolved = resolveZtAgent(dep, serverUrl, serverHost);
+  const key = agentKey(resolved);
+  if (!session.candidates.some((c) => agentKey(c) === key)) session.candidates = [resolved, ...session.candidates];
+  await selectAgent(resolved);
   revealChat();
+  return session.zt;
 }
 
-export async function routeTerminal(serverUrl: string, serverHost: string, namespace: string, name: string): Promise<void> {
-  const loc = vscode.workspace.getConfiguration('patapscoRemote').get<string>('terminalLocation', 'chat');
-  if (loc === 'panel') { await openAgentDeploymentTerminal(serverUrl, namespace, name); return; }
-  await openEmbeddedTerminal(serverUrl, namespace, name);
+export async function openZtThread(serverUrl: string, serverHost: string, dep: ZtDeployment): Promise<void> {
+  const zt = await selectZt(serverUrl, serverHost, dep);
+  try { await zt?.openThread(); }
+  catch (err) { void vscode.window.showErrorMessage(`Could not open the Main thread with ${dep.name}: ${err instanceof Error ? err.message : String(err)}`); }
 }
 
-async function openEmbeddedTerminal(serverUrl: string, namespace: string, name: string): Promise<void> {
-  const existing = session.terminals.find(t => t.namespace === namespace && t.name === name);
-  if (existing) {
-    revealChat();
-    session.emitFocusTerm(existing.id);
+export async function newZtChat(serverUrl: string, serverHost: string, dep: ZtDeployment): Promise<void> {
+  const zt = await selectZt(serverUrl, serverHost, dep);
+  zt?.startNew();
+}
+
+export async function openZtChat(serverUrl: string, serverHost: string, dep: ZtDeployment, sessionId: string): Promise<void> {
+  const zt = await selectZt(serverUrl, serverHost, dep);
+  await zt?.openSession(sessionId);
+}
+
+export async function openZtArtifacts(
+  extensionUri: vscode.Uri,
+  serverUrl: string,
+  serverHost: string,
+  sessionId: string,
+  title?: string,
+): Promise<void> {
+  const { client, reason } = await reachZipTies(serverUrl);
+  if (!client) {
+    void vscode.window.showWarningMessage(`zip-ties is not reachable on ${serverHost}${reason ? `: ${reason}` : ''}.`);
     return;
   }
-  const credential = await findCredential(serverUrl);
-  if (!credential) { await openAgentDeploymentTerminal(serverUrl, namespace, name); return; }
-  const id = cryptoId();
-  const client = new AgentDeploymentClient(serverUrl, credential, namespace, name);
-  const bridge = new TerminalBridge(client, name, terminalReplayBytes());
-  bridge.onData((d) => session.emitTerm(id, Buffer.from(d).toString('base64')));
-  bridge.onExit((code) => {
-    session.terminals = session.terminals.filter(t => t.id !== id);
-    session.bridges.delete(id);
-    session.emitTermExit(id, code);
-    session.emitState();
-  });
-  session.terminals.push({ id, label: name, namespace, name });
-  session.bridges.set(id, bridge);
-  session.emitState();
-  revealChat();
+  await showArtifacts(extensionUri, client, sessionId, title);
+}
+
+export async function openZtTerminal(serverUrl: string, serverHost: string, sessionId: string, label: string): Promise<void> {
+  const { client, reason } = await reachZipTies(serverUrl);
+  if (!client) {
+    void vscode.window.showWarningMessage(`zip-ties is not reachable on ${serverHost}${reason ? `: ${reason}` : ''}.`);
+    return;
+  }
+  await openAgentTerminal(client, sessionId, label);
+}
+
+/** The agent's Main thread is the session a terminal opens on from the Agents list. */
+export async function openZtAgentTerminal(serverUrl: string, serverHost: string, dep: ZtDeployment): Promise<void> {
+  const { client, reason } = await reachZipTies(serverUrl);
+  if (!client) {
+    void vscode.window.showWarningMessage(`zip-ties is not reachable on ${serverHost}${reason ? `: ${reason}` : ''}.`);
+    return;
+  }
   try {
-    await bridge.open();
+    const thread = await client.thread(dep.id);
+    if (!thread.head_session_id) {
+      void vscode.window.showWarningMessage(`${dep.name} has no live conversation yet.`);
+      return;
+    }
+    await openAgentTerminal(client, thread.head_session_id, dep.name);
   } catch (err) {
-    const m = err instanceof Error ? err.message : String(err);
-    session.emitTerm(id, Buffer.from(`\r\n\x1b[31mFailed to connect: ${m}\x1b[0m\r\n`).toString('base64'));
-    logError(`embedded terminal failed for ${name}`, err);
+    void vscode.window.showErrorMessage(`Could not open a terminal for ${dep.name}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
 export function openAgentChatTab(extensionUri: vscode.Uri): void {
+  chatExtensionUri = extensionUri;
   const panel = vscode.window.createWebviewPanel(
     'patapscoRemote.chatTab',
-    session.selected ? `Agent: ${session.selected.agent.name}` : 'Agent Chat',
+    session.selected ? `Agent: ${session.selected.dep.name}` : 'Agent Chat',
     vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
   );
@@ -246,335 +309,148 @@ export function openAgentChatTab(extensionUri: vscode.Uri): void {
 function bindWebview(webview: vscode.Webview, panel?: vscode.WebviewPanel): () => void {
   const post = (e: ChatEvent): void => {
     if (e.type === 'state') postState(webview, panel);
-    else if (e.type === 'patch') webview.postMessage({ type: 'patch', sessionId: e.sessionId, message: e.message });
-    else if (e.type === 'term') webview.postMessage({ type: 'term', id: e.id, data: e.data });
-    else if (e.type === 'focusTerm') webview.postMessage({ type: 'focusTerm', id: e.id });
-    else webview.postMessage({ type: 'termExit', id: e.id, code: e.code });
+    else webview.postMessage({ type: 'patch', sessionId: e.sessionId, message: e.message });
   };
   const unsubscribe = session.subscribe(post);
 
-  const disposable = webview.onDidReceiveMessage(async (msg: { type: string; text?: string; id?: string; title?: string; attachments?: Attachment[]; data?: string; cols?: number; rows?: number; newWindow?: boolean; scope?: string; on?: boolean }) => {
-    switch (msg.type) {
-      case 'ready':
-        postState(webview, panel);
-        return;
-      case 'newChat':
-        await newSession();
-        return;
-      case 'switchAgent': {
-        const picked = await pickAgent(session.candidates);
-        if (picked) await selectOrOpenAgent(picked);
-        return;
-      }
-      case 'chooseAgent': {
-        const a = session.candidates.find(c => agentKey(c) === msg.id);
-        if (a) await selectOrOpenAgent(a);
-        return;
-      }
-      case 'refreshAgents':
-        await refreshAgents();
-        return;
-      case 'connectWorkspace': {
-        const a = session.candidates.find(c => agentKey(c) === msg.id);
-        if (a) await connectAgentWorkspace(a, !!msg.newWindow);
-        return;
-      }
-      case 'openTerminal': {
-        const a = session.candidates.find(c => agentKey(c) === msg.id);
-        if (a) await routeTerminal(a.serverUrl, a.serverHost, a.agent.namespace, a.agent.name);
-        return;
-      }
-      case 'termInput':
-        if (msg.id && msg.data != null) session.bridges.get(msg.id)?.write(msg.data);
-        return;
-      case 'termResize':
-        if (msg.id && typeof msg.cols === 'number' && typeof msg.rows === 'number') session.bridges.get(msg.id)?.resize(msg.cols, msg.rows);
-        return;
-      case 'termClose': {
-        if (!msg.id) return;
-        session.bridges.get(msg.id)?.close();
-        session.bridges.delete(msg.id);
-        session.terminals = session.terminals.filter(t => t.id !== msg.id);
-        session.emitState();
-        return;
-      }
-      case 'switchSession':
-        if (msg.id) await switchSession(msg.id);
-        return;
-      case 'syncSessions':
-        await syncSessions();
-        return;
-      case 'toggleBypass': {
-        const scope = msg.scope === 'agent' ? 'agent' : 'session';
-        if (!msg.id) return;
-        await setBypass(scope, msg.id, !!msg.on);
-        session.emitState();
-        return;
-      }
-      case 'renameSession':
-        if (session.store && msg.id) {
-          await session.store.renameSession(msg.id, (msg.title || '').trim());
-          await session.refreshSessions();
-          session.emitState();
-        }
-        return;
-      case 'deleteSession':
-        if (session.store && msg.id) await deleteSession(msg.id);
-        return;
-      case 'stop':
-        session.turn?.abort.abort();
-        session.emitState();
-        return;
-      case 'send': {
-        const text = (msg.text || '').trim();
-        if (!text && !(msg.attachments && msg.attachments.length)) return;
-        if (!session.selected || session.turn) return;
-        await runChatTurn(text, msg.attachments || []);
-        return;
-      }
-      default:
-        warn(`chatPanel: unknown message type ${msg.type}`);
+  const disposable = webview.onDidReceiveMessage(async (msg: { type: string; text?: string; id?: string; title?: string; attachments?: Attachment[]; mode?: string; on?: boolean; answer?: { action?: string; content?: Record<string, unknown> } }) => {
+    try {
+      await handleMessage(msg);
+    } catch (err) {
+      warn(`chat message ${msg.type} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
   return () => { unsubscribe(); disposable.dispose(); };
 }
 
-function dropAcpSession(localSessionId: string | undefined): void {
-  if (!localSessionId || !session.selected) return;
-  releaseAcpSession(agentKey(session.selected), localSessionId);
-}
-
-async function newSession(): Promise<void> {
-  if (!session.store) return;
-  if (session.turn?.sessionId !== session.sessionId) dropAcpSession(session.sessionId);
-  session.sessionId = await session.store.createSession();
-  session.messages = [];
-  await session.refreshSessions();
-  session.emitState();
-}
-
-async function switchSession(id: string): Promise<void> {
-  if (!session.store) return;
-  const active = await session.store.switchToSession(id);
-  session.sessionId = active.sessionId;
-  session.messages = session.turn?.sessionId === id ? session.turn.messages : active.transcript as PanelMessage[];
-  await session.refreshSessions();
-  session.emitState();
-  await syncSessions();
-}
-
-async function withDriver<T>(localSessionId: string | undefined, fn: (cfg: DriverConfig) => Promise<T>): Promise<T | undefined> {
-  const selected = session.selected;
-  if (!selected || !session.store) return undefined;
-  const credential = await findCredential(selected.serverUrl);
-  if (!credential) return undefined;
-  try {
-    return await fn(driverConfig(selected, credential, localSessionId));
-  } catch (err) {
-    debug(`agent session sync failed: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
-  }
-}
-
-/** Adopts the agent's own sessions into the picker. The agent is the source of
- *  truth; what is on disk here is a cache of it. */
-async function syncSessions(justFinishedId?: string): Promise<void> {
-  const outcome = await withDriver(session.sessionId, (cfg) =>
-    syncRemoteSessions(cfg, session.store!, { busyId: session.turn?.sessionId, justFinishedId }));
-  if (!outcome) return;
-  if (outcome.changed) {
-    await session.refreshSessions();
-    session.emitState();
-  }
-  const active = session.sessionId;
-  if (active) await replayIfStale(active, session.messages.length, outcome.stamps[active]);
-}
-
-async function replayIfStale(id: string, cachedCount: number, syncedAt?: string): Promise<void> {
-  if (session.turn?.sessionId === id) return;
-  const messages = await withDriver(id, (cfg) => refreshFromAgent(cfg, session.store!, id, cachedCount, syncedAt));
-  if (!messages || session.sessionId !== id || session.turn?.sessionId === id) return;
-  session.messages = messages;
-  await session.refreshSessions();
-  session.emitState();
-}
-
-async function deleteSession(id: string): Promise<void> {
-  if (!session.store) return;
-  if (session.turn?.sessionId === id) session.turn.abort.abort();
-  dropAcpSession(id);
-  await session.store.deleteSession(id);
-  if (session.sessionId === id) {
-    const active = await session.store.ensureActiveSession();
-    session.sessionId = active.sessionId;
-    session.messages = active.transcript as PanelMessage[];
-  }
-  await session.refreshSessions();
-  session.emitState();
-}
-
-function acpTransport(): TransportPreference {
-  const v = vscode.workspace.getConfiguration('patapscoRemote').get<string>('chat.acpTransport', 'auto');
-  return v === 'websocket' || v === 'http' ? v : 'auto';
-}
-
-function acpMaxProtocolVersion(): AcpVersion | undefined {
-  const v = vscode.workspace.getConfiguration('patapscoRemote').get<string>('chat.acpProtocolVersion', 'auto');
-  return v === '1' ? 1 : undefined;
-}
-
-function acpPermissionPolicy(): PermissionPolicy {
-  const v = vscode.workspace.getConfiguration('patapscoRemote').get<string>('chat.acpPermissionPolicy', 'allow_once');
-  return v === 'ask' || v === 'deny' ? v : 'allow_once';
-}
-
-function driverConfig(selected: ResolvedAgent, credential: Credential, localSessionId: string | undefined): DriverConfig {
-  const policy = acpPermissionPolicy();
-  const cfg = vscode.workspace.getConfiguration('patapscoRemote');
-  return {
-    serverUrl: selected.serverUrl,
-    credential,
-    namespace: selected.agent.namespace,
-    name: selected.agent.name,
-    agentKey: agentKey(selected),
-    localSessionId: localSessionId ?? 'unsaved',
-    declaredAcp: declaredAcp(selected.agent),
-    acpUrl: cfg.get<string>('chat.acpUrl') || undefined,
-    acpTransport: acpTransport(),
-    acpMaxProtocolVersion: acpMaxProtocolVersion(),
-    acpPermissionPolicy: policy,
-    acpCwd: cfg.get<string>('chat.acpCwd') || localRoots()[0] || undefined,
-    localAccess: buildLocalAccess(agentKey(selected), `${selected.agent.namespace}/${selected.agent.name}`, {
-      sessionId: selected.agent.session_id,
-      workspaceName: selected.agent.workspace_name,
-      serverHost: selected.serverHost,
-    }, () => session.sessionId),
-    onPermissionRequest: policy === 'ask' ? askPermission : undefined,
-  };
-}
-
-async function askPermission(title: string, options: Array<{ optionId: string; name: string }>): Promise<string | null> {
-  if (!options.length) return null;
-  const picked = await vscode.window.showQuickPick(
-    options.map((o) => ({ label: o.name, optionId: o.optionId })),
-    { title: `Agent wants to run: ${title}`, placeHolder: 'Choose how to respond' },
-  );
-  return picked ? picked.optionId : null;
-}
-
-function noteOnMessage(m: PanelMessage, note: string): void {
-  (m.hostNotes ??= []).push({ at: m.content.length, length: note.length });
-  m.content += note;
-}
-
-async function runChatTurn(userText: string, attachments: Attachment[]): Promise<void> {
-  const selected = session.selected!;
-  const userMsg: PanelMessage = { id: cryptoId(), role: 'user', content: userText, attachments: attachments.length ? attachments : undefined };
-  const asstMsg: PanelMessage = { id: cryptoId(), role: 'assistant', content: '', _streaming: true };
-  session.messages.push(userMsg, asstMsg);
-  // Claimed before the first snapshot: `streaming` derives from it, and
-  // assigning it later published a state saying the turn was already over.
-  const turn = { sessionId: session.sessionId, messages: session.messages, abort: new AbortController() };
-  session.turn = turn;
-  session.emitState();
-  const patch = (): void => session.emitPatch(asstMsg, turn.sessionId);
-
-  const credential = await findCredential(selected.serverUrl);
-  if (!credential) {
-    noteOnMessage(asstMsg, '_No credential found for the platform — add one in the Patapsco Remote settings panel._');
-    asstMsg.error = true; asstMsg._streaming = false;
-    session.turn = undefined;
-    session.emitState();
-    return;
-  }
-
-  try {
-    const result = await runAgentTurn(
-      driverConfig(selected, credential, session.sessionId),
-      userText, attachments, {
-      onContentDelta: (t) => { asstMsg.content += t; patch(); },
-      onToolCalls: (calls) => { asstMsg.tool_calls = calls; patch(); },
-      onTrail: (field, kind, entries, label) => {
-        asstMsg.trails = asstMsg.trails || {};
-        const group = asstMsg.trails[field] || (asstMsg.trails[field] = { kind, label, entries: [] });
-        for (const e of entries) {
-          const i = group.entries.findIndex(x => x.id === e.id);
-          if (i >= 0) group.entries[i] = mergeTrailEntry(group.entries[i], e); else group.entries.push(e);
-        }
-        patch();
-      },
-      onReset: () => { asstMsg.content = ''; asstMsg.hostNotes = undefined; },
-      onQuiet: (seconds) => { session.quietSeconds = seconds; session.emitState(); },
-      onNotice: (text) => { noteOnMessage(asstMsg, `\n\n_${text}_\n\n`); patch(); },
-    }, turn.abort.signal);
-    session.protocol = result.protocol;
-    if (result.agentSessionId && session.store && turn.sessionId) {
-      await session.store.bindAgentSession(turn.sessionId, result.agentSessionId);
+async function handleMessage(msg: { type: string; text?: string; id?: string; title?: string; attachments?: Attachment[]; mode?: string; on?: boolean; answer?: { action?: string; content?: Record<string, unknown> } }): Promise<void> {
+  const zt = session.zt;
+  switch (msg.type) {
+    case 'ready':
+      if (!session.candidates.length) await refreshAgents();
+      else postStateToAll();
+      return;
+    case 'refreshAgents':
+    case 'switchAgent':
+      await refreshAgents();
+      return;
+    case 'chooseAgent': {
+      const a = session.candidates.find((c) => agentKey(c) === msg.id);
+      if (a) await selectAgent(a);
+      return;
     }
-    if (turn.abort.signal.aborted) noteOnMessage(asstMsg, '\n\n_(stopped)_');
-    debug(`chat turn via ${result.protocol}${result.stopReason ? ` (${result.stopReason})` : ''}`);
-  } catch (err) {
-    if ((err as Error).name === 'AbortError') noteOnMessage(asstMsg, '\n\n_(stopped)_');
-    else if (err instanceof AcpUnreachable && isTerminalCapable(selected)) {
-      noteOnMessage(asstMsg, `\n\n_${selected.agent.name} does not answer over ACP. Opening its terminal instead — ${(err as Error).message}_`);
-      await routeTerminal(selected.serverUrl, selected.serverHost, selected.agent.namespace, selected.agent.name);
+    case 'newChat': zt?.startNew(); return;
+    case 'switchSession': if (msg.id) await zt?.openSession(msg.id); return;
+    case 'syncSessions': await zt?.refreshSessions(); return;
+    case 'renameSession': if (msg.id) await zt?.rename(msg.id, (msg.title || '').trim()); return;
+    case 'deleteSession': {
+      if (!msg.id) return;
+      const yes = 'Move to trash';
+      const choice = await vscode.window.showWarningMessage('Move this chat to the zip-ties trash?', { modal: true }, yes);
+      if (choice === yes) await zt?.trash(msg.id).catch((err: unknown) => void vscode.window.showErrorMessage(String(err instanceof Error ? err.message : err)));
+      return;
     }
-    else {
-      const m = err instanceof Error ? err.message : String(err);
-      noteOnMessage(asstMsg, `\n\n_Error: ${m}_`); asstMsg.error = true;
-      logError(`chat turn failed for ${selected.agent.name}`, err);
+    case 'stop': zt?.stop(); return;
+    case 'artifacts': {
+      const sid = msg.id || zt?.snapshot().sessionId;
+      const sel = session.selected;
+      if (!sid || !sel || !chatExtensionUri) return;
+      await openZtArtifacts(chatExtensionUri, sel.serverUrl, sel.serverHost, sid, sel.dep.name);
+      return;
     }
-  } finally {
-    session.turn = undefined;
-    session.quietSeconds = null;
-    asstMsg._streaming = false;
-    session.emitState();
-    if (session.store && turn.sessionId && session.sessions.some((x) => x.id === turn.sessionId)) {
-      const finished = turn.sessionId;
-      session.store.saveTranscript(finished, turn.messages.map(serializeForStorage))
-        // One listing stamps syncedAt for our own turn, or the next sync replays over it.
-        .then(() => syncSessions(finished))
-        .catch((e) => logError('saveTranscript failed', e));
+    case 'terminal': {
+      const sid = msg.id || zt?.snapshot().sessionId;
+      const sel = session.selected;
+      if (!sid || !sel) return;
+      await openZtTerminal(sel.serverUrl, sel.serverHost, sid, sel.dep.name);
+      return;
     }
+    case 'revokeEditor':
+      await zt?.revokeEditor().catch((err: unknown) => void vscode.window.showErrorMessage(`Revoke failed: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    case 'send': {
+      const text = (msg.text || '').trim();
+      if (!text && !(msg.attachments && msg.attachments.length)) return;
+      await zt?.send(text, msg.attachments || []).catch((err: unknown) => warn(`zip-ties send: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
+    case 'answerAsk': {
+      asks.answer(msg.id, msg.answer);
+      return;
+    }
+    case 'setAsk': {
+      const key = session.selected ? agentKey(session.selected) : undefined;
+      if (!key) return;
+      const sid = zt?.snapshot().sessionId;
+      await setBypass('agent', key, msg.mode === 'agent');
+      if (sid) await setBypass('session', sid, msg.mode === 'session');
+      notifyChatState();
+      return;
+    }
+    case 'shareWorkspace': {
+      if (!session.selected || !zt) return;
+      await setWorkspaceShared(agentKey(session.selected), msg.on === true);
+      notifyChatState();
+      await zt.reconnect();
+      return;
+    }
+    default:
+      warn(`chatPanel: unknown message type ${msg.type}`);
   }
+}
+
+function folderLabel(roots: string[]): string {
+  if (roots.length > 1) return `${roots.length} folders`;
+  return roots[0]?.split(/[\\/]/).filter(Boolean).pop() ?? '';
+}
+
+function postStateToAll(): void {
+  session.emitState();
 }
 
 function postState(webview: vscode.Webview, panel?: vscode.WebviewPanel): void {
+  const zt = session.zt?.snapshot();
   webview.postMessage({
     type: 'state',
     state: {
-      selected: session.selected?.agent.name ?? null,
+      selected: session.selected?.dep.name ?? null,
       selectedKey: session.selected ? agentKey(session.selected) : null,
-      sub: session.selected?.agent.namespace ?? '',
-      status: session.status,
-      protocol: session.protocol ?? null,
-      commands: session.commands,
-      inWorkspace: inAgentWorkspace(),
-      agents: session.candidates.map(c => ({
-        key: agentKey(c), name: c.agent.name, namespace: c.agent.namespace, serverHost: c.serverHost,
-        chat: canChat(c), terminal: isTerminalCapable(c), phase: c.agent.phase || c.agent.status || '',
-        workspaceName: c.agent.workspace_name ?? null, sessionId: c.agent.session_id ?? null,
+      sub: session.selected ? `${session.selected.dep.entry_id} @ ${session.selected.serverHost}` : '',
+      status: zt?.status ?? { kind: session.selected ? 'pending' : 'probing' },
+      protocol: 'acp',
+      commands: zt?.commands ?? session.commands,
+      agents: session.candidates.map((c) => ({
+        key: agentKey(c), name: c.dep.name, namespace: c.dep.entry_id, serverHost: c.serverHost,
+        chat: canChat(c), phase: c.dep.status,
       })),
-      sessions: session.sessions,
-      sessionId: session.sessionId ?? null,
+      sessions: zt?.sessions ?? [],
+      sessionId: zt?.sessionId ?? null,
       workspaceCwds: localRoots(),
-      localAccess: !!session.selected && servesLocalAccess({
-        sessionId: session.selected.agent.session_id,
-        workspaceName: session.selected.agent.workspace_name,
-        serverHost: session.selected.serverHost,
-      }),
+      localAvailable: !!session.selected && servesLocalAccess({ serverHost: session.selected.serverHost }),
+      localAttached: !!session.selected && isWorkspaceShared(agentKey(session.selected)),
+      localFolder: folderLabel(localRoots()),
       bypass: bypassState(),
-      messages: session.messages,
-      streaming: !!session.turn,
-      stopping: !!session.turn?.abort.signal.aborted,
-      streamingSessionId: session.turn?.sessionId ?? null,
-      quietSeconds: session.quietSeconds,
-      terminals: session.terminals.map(t => ({ id: t.id, label: t.label, name: t.name, namespace: t.namespace })),
-      terminalScrollback: vscode.workspace.getConfiguration('patapscoRemote').get<number>('terminalScrollback', 1000),
+      messages: zt?.messages ?? [],
+      streaming: zt?.streaming ?? false,
+      stopping: zt?.stopping ?? false,
+      streamingSessionId: zt?.streamingSessionId ?? null,
+      readOnly: zt?.readOnly ?? false,
+      reconnecting: zt?.reconnecting ?? false,
+      banner: zt?.banner ?? null,
+      clients: zt?.clients ?? [],
+      clientId: zt?.clientId ?? null,
+      capabilities: zt?.capabilities ?? null,
+      me: zt?.me ?? null,
+      groupWork: zt?.groupWork ?? true,
+      agentInfo: zt?.agentInfo ?? null,
+      usage: zt?.usage ?? null,
+      asks: asks.list(),
+      surfaces: { artifacts: true, terminal: zt?.terminal ?? false },
+      quietSeconds: null,
     },
   });
-  if (panel) panel.title = session.selected ? `Agent: ${session.selected.agent.name}` : 'Agent Chat';
+  if (panel) panel.title = session.selected ? `Agent: ${session.selected.dep.name}` : 'Agent Chat';
 }
 
 function chatHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
@@ -586,7 +462,6 @@ function chatHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   const cs = webview.cspSource;
   return `<!doctype html><html><head><meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cs} data: blob:; media-src ${cs} data: blob:; font-src ${cs}; style-src ${cs} 'unsafe-inline'; script-src ${cs};" />
-<link rel="stylesheet" href="${v('xterm.css')}" />
 <link rel="stylesheet" href="${css}" />
 <link rel="stylesheet" href="${v('highlight-github-dark.css')}" />
 </head>
@@ -597,12 +472,6 @@ function chatHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
 <script src="${v('hljs-dockerfile.min.js')}"></script>
 <script src="${v('hljs-hcl.min.js')}"></script>
 <script src="${v('hljs-properties.min.js')}"></script>
-<script src="${v('xterm.js')}"></script>
-<script src="${v('xterm-addon-fit.js')}"></script>
 <script src="${js}"></script>
 </body></html>`;
-}
-
-function cryptoId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }

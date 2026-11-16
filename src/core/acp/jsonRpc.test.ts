@@ -129,3 +129,35 @@ describe('JsonRpcPeer inbound', () => {
     expect(errs[0]).toMatch(/n threw: bad/);
   });
 });
+
+describe('JsonRpcPeer orphan replies', () => {
+  it('hands a reply with a string id to the orphan handler instead of dropping it', () => {
+    const t = fake();
+    const errors: string[] = [];
+    const peer = new JsonRpcPeer(t, (m) => errors.push(m));
+    const orphans: unknown[] = [];
+    peer.onOrphanResponse((m) => orphans.push(m));
+    t.deliver({ jsonrpc: '2.0', id: 'zt-msg-1', result: { stopReason: 'end_turn' } });
+    t.deliver({ jsonrpc: '2.0', id: 42, result: null });
+    expect(orphans).toEqual([
+      { jsonrpc: '2.0', id: 'zt-msg-1', result: { stopReason: 'end_turn' } },
+      { jsonrpc: '2.0', id: 42, result: null },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it('still reports unknown replies as protocol errors when nobody listens', () => {
+    const t = fake();
+    const errors: string[] = [];
+    new JsonRpcPeer(t, (m) => errors.push(m));
+    t.deliver({ jsonrpc: '2.0', id: 'zt-msg-1', result: {} });
+    expect(errors).toEqual(['response with no usable id']);
+  });
+
+  it('answers a request id it was handed from a replay', () => {
+    const t = fake();
+    const peer = new JsonRpcPeer(t);
+    peer.respond('zt-north-9', { outcome: { outcome: 'cancelled' } });
+    expect(t.sent).toEqual([{ jsonrpc: '2.0', id: 'zt-north-9', result: { outcome: { outcome: 'cancelled' } } }]);
+  });
+});

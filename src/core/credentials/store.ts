@@ -7,6 +7,17 @@ export interface Credential {
   scheme: 'https' | 'http';
   insecure?: boolean;
   caCertPath?: string;
+  /** Where zip-ties is served on this host, when it is not at the root or the platform's `/zip-ties` mount. */
+  ztPath?: string;
+  /** The agent the last browser grant picked, so a chat can open without asking again. */
+  agent?: string;
+}
+
+export function normalizeZtPath(value: string): string | undefined {
+  const v = value.trim();
+  if (/^(off|none|false|no)$/i.test(v)) return 'off';
+  if (!v.startsWith('/') && v !== '') return undefined;
+  return v.replace(/\/+$/, '');
 }
 
 export interface SecretBackend {
@@ -55,6 +66,12 @@ export function parseCredentialLine(
       else onFlagError?.(flag);
       continue;
     }
+    if (key === 'zipties' || key === 'zt' || key === 'zt_path') {
+      const path = normalizeZtPath(value);
+      if (path !== undefined) parsed.ztPath = path;
+      else onFlagError?.(flag);
+      continue;
+    }
     onFlagError?.(flag);
   }
   return parsed;
@@ -72,16 +89,22 @@ function parseCredentialUrl(url: string): Credential | null {
   const atIdx = rest.lastIndexOf('@');
   if (atIdx < 0) return null;
   const userinfo = rest.slice(0, atIdx);
-  let server = rest.slice(atIdx + 1);
-  const pathIdx = server.search(/[/?#]/);
-  if (pathIdx >= 0) server = server.slice(0, pathIdx);
+  const afterAt = rest.slice(atIdx + 1);
+  const pathIdx = afterAt.search(/[/?#]/);
+  const server = pathIdx >= 0 ? afterAt.slice(0, pathIdx) : afterAt;
+  const pathPart = pathIdx >= 0 && afterAt[pathIdx] === '/'
+    ? afterAt.slice(pathIdx).replace(/[?#].*$/, '')
+    : '';
   const colonIdx = userinfo.indexOf(':');
   if (colonIdx < 0) return null;
 
   const id = decodeURIComponent(userinfo.slice(0, colonIdx));
   const token = decodeURIComponent(userinfo.slice(colonIdx + 1));
   if (!id || !token || !server) return null;
-  return { id, token, server, scheme };
+  const parsed: Credential = { id, token, server, scheme };
+  const prefix = normalizeZtPath(pathPart);
+  if (prefix) parsed.ztPath = prefix;
+  return parsed;
 }
 
 export function parseCredentials(
@@ -152,6 +175,8 @@ export class CredentialStore {
     if (sibling) {
       if (next.insecure === undefined && sibling.insecure) next = { ...next, insecure: true };
       if (next.caCertPath === undefined && sibling.caCertPath) next = { ...next, caCertPath: sibling.caCertPath };
+      if (next.ztPath === undefined && sibling.ztPath !== undefined) next = { ...next, ztPath: sibling.ztPath };
+      if (next.agent === undefined && sibling.agent !== undefined) next = { ...next, agent: sibling.agent };
     }
     creds.push(next);
     await this.save(creds);
@@ -169,6 +194,21 @@ export class CredentialStore {
     if (index < 0 || index >= creds.length) return;
     creds.splice(index, 1);
     await this.save(creds);
+  }
+
+  /**
+   * Forget what a sign-in chose for this host. Returns whether anything changed.
+   */
+  async forgetAgent(serverHost: string): Promise<boolean> {
+    const creds = await this.getAll();
+    let changed = false;
+    for (const cred of creds) {
+      if (cred.server !== serverHost || cred.agent === undefined) continue;
+      delete cred.agent;
+      changed = true;
+    }
+    if (changed) await this.save(creds);
+    return changed;
   }
 
   async seed(
@@ -200,9 +240,13 @@ export class CredentialStore {
           this.log?.info(`rotated the token for ${cred.id}@${cred.server}`);
         }
       }
-      if (cred.insecure === undefined && cred.caCertPath === undefined) continue;
+      if (cred.insecure === undefined && cred.caCertPath === undefined && cred.ztPath === undefined) continue;
       for (const c of creds) {
         if (c.server !== cred.server) continue;
+        if (cred.ztPath !== undefined && c.ztPath !== cred.ztPath) {
+          c.ztPath = cred.ztPath;
+          updated++;
+        }
         if (cred.insecure !== undefined && (c.insecure === true) !== cred.insecure) {
           c.insecure = cred.insecure ? true : undefined;
           updated++;
@@ -235,6 +279,21 @@ export class CredentialStore {
   async isInsecure(serverUrlOrHost: string): Promise<boolean> {
     const host = toHost(serverUrlOrHost);
     return (await this.getAll()).some((c) => c.server === host && c.insecure === true);
+  }
+
+  async ztPath(serverUrlOrHost: string): Promise<string | undefined> {
+    const host = toHost(serverUrlOrHost);
+    return (await this.getAll()).find((c) => c.server === host && c.ztPath !== undefined)?.ztPath;
+  }
+
+  async setZtPath(serverUrlOrHost: string, ztPath: string): Promise<boolean> {
+    const host = toHost(serverUrlOrHost);
+    const next = normalizeZtPath(ztPath) || undefined;
+    return this.mutateServer(host, (c) => {
+      if (c.ztPath === next) return false;
+      c.ztPath = next;
+      return true;
+    });
   }
 
   async caCertPath(serverUrlOrHost: string): Promise<string | undefined> {

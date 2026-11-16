@@ -392,3 +392,43 @@ describe('CredentialStore.seed token rotation', () => {
     expect((await s.getAll())[0]).toMatchObject({ token: 'new', scheme: 'http' });
   });
 });
+
+describe('remembered agent', () => {
+  it('forgets it on every credential for the host, and only that host', async () => {
+    const store = new CredentialStore(memory([
+      cred({ id: 'a', server: 'p.test', agent: 'dep_x' }),
+      cred({ id: 'b', server: 'p.test', agent: 'dep_x' }),
+      cred({ id: 'c', server: 'q.test', agent: 'dep_y' }),
+    ]));
+    expect(await store.forgetAgent('p.test')).toBe(true);
+    expect((await store.getAll()).map((c) => c.agent)).toEqual([undefined, undefined, 'dep_y']);
+    expect(await store.forgetAgent('p.test')).toBe(false);
+  });
+});
+
+describe('zip-ties path', () => {
+  it('reads zipties=<path|off> and normalises it', () => {
+    expect(parseCredentialLine('https://me:tok@p.test zipties=/zip-ties/')?.ztPath).toBe('/zip-ties');
+    expect(parseCredentialLine('https://me:tok@p.test zipties=off')?.ztPath).toBe('off');
+    expect(parseCredentialLine('https://me:tok@p.test')?.ztPath).toBeUndefined();
+    const bad: string[] = [];
+    expect(parseCredentialLine('https://me:tok@p.test zipties=zt', (f) => bad.push(f))?.ztPath).toBeUndefined();
+    expect(bad).toEqual(['zipties=zt']);
+  });
+
+  it('takes a path prefix from the URL, and lets the flag override it', () => {
+    expect(parseCredentialLine('https://me:to/k@zt.test/zt/')?.ztPath).toBe('/zt');
+    expect(parseCredentialLine('https://me:tok@zt.test/zt zipties=/other')?.ztPath).toBe('/other');
+  });
+
+  it('is a property of the host: seeded onto every credential, inherited, set and cleared', async () => {
+    const store = new CredentialStore(memory([cred({ id: 'a', server: 'p.test' })]));
+    await store.seed('https://b:tok@p.test zipties=/zt');
+    expect((await store.getAll()).map((c) => c.ztPath)).toEqual(['/zt', '/zt']);
+    await store.add(cred({ id: 'c', server: 'p.test' }));
+    expect(await store.ztPath('https://p.test')).toBe('/zt');
+    expect((await store.getAll())[2].ztPath).toBe('/zt');
+    await store.setZtPath('p.test', '');
+    expect((await store.getAll()).map((c) => c.ztPath)).toEqual([undefined, undefined, undefined]);
+  });
+});

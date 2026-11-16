@@ -153,7 +153,8 @@ export async function tlsOptionsFor(
 ): Promise<TlsOptions> {
   if (server.insecure) return { rejectUnauthorized: false };
   if (!server.caCertPath) return {};
-  return { ca: [...tls.rootCertificates, ...(await loadCaCerts(server.caCertPath))] };
+  // A trusted file may hold only what the server presented (no root): its own certificates are the anchors.
+  return { ca: [...tls.rootCertificates, ...(await loadCaCerts(server.caCertPath))], allowPartialTrustChain: true } as TlsOptions;
 }
 
 /** Matches fetch's own ceiling. */

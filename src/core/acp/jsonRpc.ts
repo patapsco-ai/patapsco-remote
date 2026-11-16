@@ -11,7 +11,7 @@ export interface JsonRpcError {
   data?: unknown;
 }
 
-export type RequestHandler = (params: unknown) => Promise<unknown> | unknown;
+export type RequestHandler = (params: unknown, id?: unknown) => Promise<unknown> | unknown;
 export type NotificationHandler = (params: unknown) => void;
 
 interface Pending {
@@ -36,6 +36,7 @@ export class JsonRpcPeer {
   private readonly pending = new Map<number, Pending>();
   private readonly requests = new Map<string, RequestHandler>();
   private readonly notifications = new Map<string, NotificationHandler>();
+  private orphan?: (msg: Record<string, unknown>) => void;
   private closed?: Error;
 
   constructor(
@@ -52,6 +53,15 @@ export class JsonRpcPeer {
 
   notify(method: string, handler: NotificationHandler): void {
     this.notifications.set(method, handler);
+  }
+
+  /** Replies to requests this peer never sent (a gateway's own prompt ending). */
+  onOrphanResponse(cb: (msg: Record<string, unknown>) => void): void {
+    this.orphan = cb;
+  }
+
+  respond(id: unknown, result?: unknown, error?: JsonRpcError): void {
+    this.reply(id, result, error);
   }
 
   request<T>(method: string, params?: unknown): Promise<T> {
@@ -101,16 +111,13 @@ export class JsonRpcPeer {
       void this.dispatch(msg.method, msg.params, id);
       return;
     }
-    if (typeof id !== 'number') {
-      this.onProtocolError?.('response with no usable id');
-      return;
-    }
-    const pending = this.pending.get(id);
+    const pending = typeof id === 'number' ? this.pending.get(id) : undefined;
     if (!pending) {
-      this.onProtocolError?.(`response for unknown id ${id}`);
+      if (this.orphan) this.orphan(msg);
+      else this.onProtocolError?.(typeof id === 'number' ? `response for unknown id ${id}` : 'response with no usable id');
       return;
     }
-    this.pending.delete(id);
+    this.pending.delete(id as number);
     if (msg.error) {
       const e = msg.error as JsonRpcError;
       pending.reject(new RpcError(e?.code ?? INTERNAL_ERROR, e?.message || 'rpc error', e?.data));
@@ -133,7 +140,7 @@ export class JsonRpcPeer {
       return;
     }
     try {
-      this.reply(id, await handler(params));
+      this.reply(id, await handler(params, id));
     } catch (err) {
       const code = err instanceof RpcError ? err.code : INTERNAL_ERROR;
       this.reply(id, undefined, { code, message: describe(err) });

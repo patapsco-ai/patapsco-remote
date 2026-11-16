@@ -2,7 +2,9 @@
   const vscode = acquireVsCodeApi();
   const root = document.getElementById('root');
 
-  let state = { selected: null, selectedKey: null, sub: '', status: { kind: 'probing' }, protocol: null, inWorkspace: true, agents: [], sessions: [], sessionId: null, messages: [], streaming: false, terminals: [] };
+  let state = { selected: null, selectedKey: null, sub: '', status: { kind: 'probing' }, protocol: null, agents: [], sessions: [], sessionId: null, messages: [], streaming: false };
+  let showClients = false;
+  let showAsk = false;
   let showHistory = false;
   let sessionQuery = '';
   let sessionSearchFocused = false;
@@ -11,9 +13,6 @@
   let agentsCollapsed = false;
   let attachments = [];
   let zoom = null;
-  let activeTab = 'chat';
-  const terms = {};        // id -> { term, fit, buf, host }
-  let seenTerms = new Set();
 
   const PATHS = {
     plus: '<path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>',
@@ -29,6 +28,13 @@
     'arrow-path': '<path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/>',
     'command-line': '<path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z"/>',
     'arrow-right-on-rectangle': '<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15M12 9l3 3m0 0-3 3m3-3H2.25"/>',
+    files: '<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"/>',
+    link: '<path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244"/>',
+    'shield-check': '<path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/>',
+    bolt: '<path stroke-linecap="round" stroke-linejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z"/>',
+    'arrow-up': '<path stroke-linecap="round" stroke-linejoin="round" d="M4.5 10.5 12 3m0 0 7.5 7.5M12 3v18"/>',
+    'computer-desktop': '<path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25"/>',
+    terminal: '<path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z"/>',
   };
   function icon(name) {
     return '<svg class="agent-chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">' + (PATHS[name] || '') + '</svg>';
@@ -38,8 +44,6 @@
   const KIND_ICON = { read: 'arrow-right-on-rectangle', edit: 'pencil-square', execute: 'command-line' };
 
   const CODICONS = {
-    remote: '<path d="M3.146 5.147a.5.5 0 0 1 .707 0l4 4a.5.5 0 0 1 0 .706l-4 4a.498.498 0 0 1-.707 0 .5.5 0 0 1 0-.707l3.646-3.645-3.646-3.647a.5.5 0 0 1 0-.707ZM12.146 1.147a.5.5 0 0 1 .707.707L9.207 5.501l3.647 3.646a.5.5 0 0 1-.708.707l-4-4a.5.5 0 0 1 0-.707l4-4Z"/>',
-    'link-external': '<path d="M15 9.5v3c0 1.379-1.121 2.5-2.5 2.5h-9A2.502 2.502 0 0 1 1 12.5v-9C1 2.121 2.121 1 3.5 1h3a.5.5 0 0 1 0 1h-3C2.673 2 2 2.673 2 3.5v9c0 .827.673 1.5 1.5 1.5h9c.827 0 1.5-.673 1.5-1.5v-3a.5.5 0 0 1 1 0ZM14.5 1h-5a.5.5 0 0 0 0 1h3.793L9.147 6.146a.5.5 0 0 0 .708.707l4.146-4.146V6.5a.5.5 0 0 0 1 0v-5a.5.5 0 0 0-.5-.5H14.5Z"/>',
     'comment-discussion': '<path d="M14.56 7.44C14.28 7.16 13.9 7 13.5 7H13V4c0-1.1-.9-2-2-2H3c-1.1 0-2 .9-2 2v5c0 1.1.9 2 2 2v1c0 .82.93 1.29 1.59.81L7 11.05v.45A1.499 1.499 0 0 0 8.5 13h1.79l1.86 1.85c.04.05.1.09.16.11.06.03.12.04.19.04s.13-.01.19-.04c.09-.04.17-.1.23-.18.05-.08.08-.18.08-.28V13h.5a1.499 1.499 0 0 0 1.5-1.5v-3c0-.4-.16-.78-.44-1.06ZM6.75 10 4 12v-2H3c-.55 0-1-.45-1-1V4c0-.55.45-1 1-1h8c.55 0 1 .45 1 1v3H8.5A1.499 1.499 0 0 0 7 8.5V10h-.25ZM14 11.5c0 .13-.05.26-.15.35a.47.47 0 0 1-.35.15h-1a.47.47 0 0 0-.35.15.47.47 0 0 0-.15.35v.79l-1.15-1.14a.355.355 0 0 0-.16-.11.406.406 0 0 0-.19-.04h-2a.47.47 0 0 1-.35-.15.47.47 0 0 1-.15-.35v-3c0-.13.05-.26.15-.35.09-.1.22-.15.35-.15h5c.13 0 .26.05.35.15.1.09.15.22.15.35v3Z"/>',
     'chevron-down': '<path d="m3.146 5.854 4.5 4.5a.5.5 0 0 0 .707 0l4.5-4.5a.5.5 0 0 0-.707-.707L8 9.293 3.854 5.147a.5.5 0 0 0-.708.707Z"/>',
     'chevron-right': '<path d="M6.146 3.146a.5.5 0 0 0 0 .707l4.146 4.146-4.146 4.146a.5.5 0 0 0 .707.707l4.5-4.5a.5.5 0 0 0 0-.707l-4.5-4.5a.5.5 0 0 0-.707 0Z"/>',
@@ -73,33 +77,6 @@
     if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, opt);
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, opt);
   }
-  function b64ToBytes(b64) {
-    const bin = atob(b64); const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-
-  function parseThinking(raw) {
-    if (!raw) return { content: '', segments: [] };
-    const OPENERS = ['<think>', '<thinking>'];
-    const CLOSERS = { '<think>': '</think>', '<thinking>': '</thinking>' };
-    const segments = [];
-    let content = '', cursor = 0;
-    while (cursor < raw.length) {
-      let oi = -1, ot = '';
-      for (const tag of OPENERS) { const i = raw.indexOf(tag, cursor); if (i !== -1 && (oi === -1 || i < oi)) { oi = i; ot = tag; } }
-      if (oi === -1) { content += raw.slice(cursor); break; }
-      content += raw.slice(cursor, oi);
-      const afterOpen = oi + ot.length;
-      const closeIdx = raw.indexOf(CLOSERS[ot], afterOpen);
-      if (closeIdx === -1) { const tr = raw.slice(afterOpen).trim(); if (tr) segments.push({ text: tr, live: true }); break; }
-      const inner = raw.slice(afterOpen, closeIdx).trim();
-      if (inner) segments.push({ text: inner, live: false });
-      cursor = closeIdx + CLOSERS[ot].length;
-    }
-    return { content: content.trim(), segments };
-  }
-
   function mediaKind(mime) {
     if (typeof mime !== 'string') return 'other';
     if (mime.startsWith('image/')) return 'image';
@@ -143,12 +120,13 @@
     const summary = result && typeof result === 'object' && typeof result.summary === 'string' ? result.summary : (typeof result === 'string' ? result : '');
     const badge = icon(TOOL_ICON[status] || 'clock');
     const where = (c.locations || []).map((l) => l.path + (l.line ? ':' + l.line : '')).join(', ');
-    const open = status === 'running' || status === 'error';
+    const key = c.id ? 'tool:' + c.id : '';
+    const open = foldOpen(key, status === 'running' || status === 'error');
     let body = '';
     if (argsText) body += '<div class="agent-chat-toolcard-label">Input</div><pre class="agent-chat-toolcard-block">' + esc(argsText) + '</pre>';
     if (resultText) body += '<div class="agent-chat-toolcard-label">Output</div><pre class="agent-chat-toolcard-block">' + esc(resultText) + '</pre>';
     if (media) body += '<div class="agent-chat-toolcard-label">Media</div>' + mediaHtml('data:' + media.mime + ';base64,' + media.b64, mediaKind(media.mime), c.name || 'tool');
-    return '<details class="agent-chat-toolcard agent-chat-toolcard--' + status + '"' + (open ? ' open' : '') + '>' +
+    return '<details class="agent-chat-toolcard agent-chat-toolcard--' + status + '"' + (key ? ' data-fold="' + esc(key) + '"' : '') + (open ? ' open' : '') + '>' +
       '<summary><span class="agent-chat-toolcard-badge" aria-hidden="true">' + badge + '</span><span class="agent-chat-toolcard-name">' + esc(c.name || '(tool)') + '</span>' +
       (c.kind ? '<span class="agent-chat-toolcard-kind" title="ACP tool kind">' + (KIND_ICON[c.kind] ? icon(KIND_ICON[c.kind]) : '') + esc(c.kind) + '</span>' : '') +
       (where ? '<span class="agent-chat-toolcard-where" title="' + esc(where) + '">' + esc(where) + '</span>' : '') +
@@ -156,87 +134,265 @@
       '<span class="agent-chat-toolcard-status">' + esc(status) + '</span></summary>' +
       '<div class="agent-chat-toolcard-body">' + body + '</div></details>';
   }
-  function renderThinkAndBody(text, m, lastOpen) {
-    const parsed = parseThinking(text);
-    let html = '';
-    parsed.segments.forEach((seg, i) => {
-      const open = seg.live || (lastOpen && i === parsed.segments.length - 1);
-      html += '<details class="agent-chat-think"' + (open ? ' open' : '') + '><summary>' + (seg.live ? 'Thinking…' : 'Thinking') + '</summary><div class="agent-chat-think-content">' + esc(seg.text) + '</div></details>';
-    });
-    if (parsed.content) html += '<div class="agent-chat-msg agent-chat-msg-assistant' + (m.error ? ' agent-chat-msg-error' : '') + '">' + md(parsed.content) + '</div>';
-    return html;
+  function bylineHtml(m) {
+    const c = m.client;
+    const client = c && c.name ? '[' + c.name + (c.workspace ? ' (' + baseName(c.workspace) + ')' : '') + ']' : '';
+    const who = m.from && m.from.id && m.from.id !== state.me ? (m.from.name || m.from.id) : '';
+    if (!client && !who) return '';
+    return '<div class="agent-chat-byline">' + esc([client, who].filter(Boolean).join(' ')) + '</div>';
   }
-
-  function renderInterleavedAssistant(m, calls) {
+  function toolPiece(c) {
+    const st = c.status || (c.result ? 'done' : 'running');
+    return { kind: 'tool', live: /running|pending|in_progress/.test(st), failed: /error|failed/.test(st), html: '<div class="agent-chat-toolcalls">' + renderToolCard(c) + '</div>' };
+  }
+  function thinkPiece(t, m, n, live, open) {
+    const key = 'think:' + m.id + ':' + n;
+    return { kind: 'think', live, html: '<details class="agent-chat-think" data-fold="' + esc(key) + '"' + (foldOpen(key, live || open) ? ' open' : '') + '><summary>' + (live ? 'Thinking…' : 'Thinking') + '</summary><div class="agent-chat-think-content">' + esc((t.text || '').trim()) + '</div></details>' };
+  }
+  function textPiece(text, m) {
+    return { kind: 'text', html: '<div class="agent-chat-msg agent-chat-msg-assistant' + (m.error ? ' agent-chat-msg-error' : '') + '">' + md(text.trim()) + '</div>' };
+  }
+  /** An assistant turn as ordered pieces: thinking, tool cards and the agent's words, in the order they came. */
+  function assistantPieces(m) {
     const raw = m.content || '';
-    const stamped = calls
-      .map((c, i) => ({ call: c, at: typeof c.at === 'number' ? Math.max(0, Math.min(c.at, raw.length)) : raw.length, i }))
-      .sort((a, b) => a.at - b.at || a.i - b.i);
-    const groups = [];
-    let cursor = 0;
-    for (const s of stamped) {
-      if (groups.length === 0 || s.at > cursor) { groups.push({ text: raw.slice(cursor, s.at), calls: [s.call] }); cursor = s.at; }
-      else groups[groups.length - 1].calls.push(s.call);
+    const marks = [];
+    const loose = [];
+    (Array.isArray(m.tool_calls) ? m.tool_calls : []).forEach((c) => (typeof c.at === 'number' ? marks : loose).push({ at: c.at, order: c.order, call: c }));
+    (Array.isArray(m.thoughts) ? m.thoughts : []).forEach((t, n) => marks.push({ at: t.at, order: t.order, thought: t, n }));
+    const trails = m.trails && typeof m.trails === 'object' ? m.trails : {};
+    for (const field of Object.keys(trails)) {
+      for (const e of (trails[field].entries || [])) {
+        const c = { name: e.name || field, arguments: e.args, result: e.result, status: e.status || (e.ok === false ? 'error' : 'done'), at: e.at, _trail: field };
+        (typeof e.at === 'number' ? marks : loose).push({ at: e.at, call: c });
+      }
     }
-    groups.push({ text: raw.slice(cursor), calls: [] });
-    const last = groups.length - 1;
-    let html = '';
-    groups.forEach((g, gi) => {
-      html += renderThinkAndBody(g.text, m, m._streaming && gi === last);
-      if (g.calls.length) html += '<div class="agent-chat-toolcalls">' + g.calls.map(renderToolCard).join('') + '</div>';
+    const last = (x) => (typeof x === 'number' ? x : Number.MAX_SAFE_INTEGER);
+    marks.forEach((k, i) => { k.at = Math.max(0, Math.min(k.at, raw.length)); k.i = i; });
+    marks.sort((a, b) => a.at - b.at || last(a.order) - last(b.order) || a.i - b.i);
+    const lastCall = marks.reduce((at, k, i) => (k.call ? i : at), -1);
+    const pieces = [];
+    let cursor = 0;
+    marks.forEach((k, i) => {
+      if (k.at > cursor && raw.slice(cursor, k.at).trim()) pieces.push(textPiece(raw.slice(cursor, k.at), m));
+      cursor = Math.max(cursor, k.at);
+      if (k.call) pieces.push(toolPiece(k.call));
+      else {
+        const latest = !!m._streaming && i > lastCall && k.n === m.thoughts.length - 1;
+        pieces.push(thinkPiece(k.thought, m, k.n, latest && i === marks.length - 1 && !raw.slice(cursor).trim(), latest));
+      }
     });
-    return html;
+    if (raw.slice(cursor).trim()) pieces.push(textPiece(raw.slice(cursor), m));
+    pieces.push(...loose.map((k) => toolPiece(k.call)));
+    return pieces;
+  }
+  const workOpen = new Set();
+  // Tool cards and thoughts the person opened or closed, or was reading when a redraw came: their state, not the default.
+  const userOpen = new Map();
+  function foldOpen(key, dflt) { return key && userOpen.has(key) ? userOpen.get(key) : dflt; }
+  function noteViewed(root) {
+    const sel = window.getSelection ? window.getSelection() : null;
+    root.querySelectorAll('details[data-fold][open]').forEach((d) => {
+      if (d.matches(':hover') || d.contains(document.activeElement) || (sel && !sel.isCollapsed && d.contains(sel.anchorNode))) userOpen.set(d.dataset.fold, true);
+    });
+  }
+  function keepViewed(root) {
+    const sel = window.getSelection ? window.getSelection() : null;
+    const scrolls = [];
+    root.querySelectorAll('details[data-fold][open]').forEach((d) => {
+      const k = d.dataset.fold;
+      if (userOpen.get(k)) d.querySelectorAll('pre').forEach((pre, i) => { if (pre.scrollTop) scrolls.push([k, i, pre.scrollTop]); });
+    });
+    const kept = sel && sel.rangeCount && !sel.isCollapsed && root.contains(sel.anchorNode) && root.contains(sel.focusNode)
+      ? [textOffset(root, sel.anchorNode, sel.anchorOffset), textOffset(root, sel.focusNode, sel.focusOffset)] : null;
+    return (after) => {
+      scrolls.forEach(([k, i, top]) => {
+        const d = after.querySelector('details[data-fold="' + (window.CSS && CSS.escape ? CSS.escape(k) : k) + '"]');
+        const pre = d && d.querySelectorAll('pre')[i];
+        if (pre) pre.scrollTop = top;
+      });
+      if (!kept) return;
+      const from = pointAt(after, kept[0]); const to = pointAt(after, kept[1]);
+      if (from && to) { try { sel.setBaseAndExtent(from[0], from[1], to[0], to[1]); } catch { /* the text moved */ } }
+    };
+  }
+  function textOffset(root, node, off) {
+    const r = document.createRange();
+    r.setStart(root, 0);
+    r.setEnd(node, off);
+    return r.toString().length;
+  }
+  function pointAt(root, n) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      const len = t.nodeValue.length;
+      if (n <= seen + len) return [t, n - seen];
+      seen += len;
+    }
+    return null;
+  }
+  function workHtml(run, m, key, atEnd) {
+    const tools = run.filter((p) => p.kind === 'tool');
+    const failed = tools.filter((p) => p.failed).length;
+    const live = !!m._streaming && (atEnd || run.some((p) => p.live));
+    const what = tools.length ? tools.length + ' tool call' + (tools.length === 1 ? '' : 's') : run.length + ' thoughts';
+    return '<details class="agent-chat-work' + (live ? ' is-live' : '') + '" data-work="' + esc(key) + '"' + (workOpen.has(key) ? ' open' : '') + '>' +
+      '<summary><span class="agent-chat-work-icon' + (live ? ' spin' : '') + '">' + icon(live ? 'arrow-path' : 'command-line') + '</span>' +
+      '<b>' + (live ? 'Working' : 'Worked') + '</b><span class="sub"> · ' + what + (failed ? ' · ' + failed + ' failed' : '') + '</span></summary>' +
+      '<div class="agent-chat-work-body">' + run.map((p) => p.html).join('') + '</div></details>';
+  }
+  /** zip-ties' work groups: two or more tool calls and thoughts in a row fold until the agent speaks to you. */
+  function assistantHtml(m) {
+    const pieces = assistantPieces(m);
+    if (state.groupWork === false) return pieces.map((p) => p.html).join('');
+    let out = '';
+    let run = [];
+    let n = 0;
+    const flush = (atEnd) => {
+      if (run.filter((p) => p.kind !== 'text').length >= 2) out += workHtml(run, m, m.id + ':' + n++, atEnd);
+      else out += run.map((p) => p.html).join('');
+      run = [];
+    };
+    for (const p of pieces) {
+      if (p.kind === 'text') { flush(false); out += p.html; } else run.push(p);
+    }
+    flush(true);
+    return out;
   }
 
   function renderMessage(m) {
     let inner = '';
     if (m.role === 'user') {
       const atts = Array.isArray(m.attachments) ? m.attachments : [];
-      if (atts.length) {
-        inner = '<div class="agent-chat-msg-userwrap">' +
-          (m.content ? '<div class="agent-chat-msg agent-chat-msg-user">' + esc(m.content) + '</div>' : '') +
+      const cls = 'agent-chat-msg agent-chat-msg-user' + (m.injected ? ' agent-chat-msg-injected' : '');
+      const tag = m.injected ? '<span class="agent-chat-injected-tag" title="Delivered into this chat by the gateway: another agent, a channel or a schedule">delivered</span>' : '';
+      const notice = m.notice ? '<details class="agent-chat-notice"><summary>' + esc(m.notice) + '</summary></details>' : '';
+      if (m.notice && !m.content && !atts.length) {
+        inner = notice;
+      } else if (atts.length) {
+        inner = notice + bylineHtml(m) + '<div class="agent-chat-msg-userwrap">' + tag +
+          (m.content ? '<div class="' + cls + '">' + esc(m.content) + '</div>' : '') +
           '<div class="agent-chat-msg-attachments">' + atts.map((a) => mediaHtml('data:' + (a.mime || 'application/octet-stream') + ';base64,' + a.b64, mediaKind(a.mime), a.name)).join('') + '</div></div>';
       } else {
-        inner = '<div class="agent-chat-msg agent-chat-msg-user">' + esc(m.content || '') + '</div>';
+        inner = notice + bylineHtml(m) + (tag ? '<div class="agent-chat-msg-userwrap">' + tag : '') + '<div class="' + cls + '">' + esc(m.content || '') + '</div>' + (tag ? '</div>' : '');
       }
     } else {
-      const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-      const trails = m.trails && typeof m.trails === 'object' ? m.trails : {};
-      const stampedTrail = [];
-      for (const field of Object.keys(trails)) {
-        for (const e of (trails[field].entries || [])) {
-          if (typeof e.at !== 'number') continue;
-          stampedTrail.push({
-            name: e.name || field, arguments: e.args, result: e.result,
-            status: e.status || (e.ok === false ? 'error' : 'done'), at: e.at, _trail: field,
-          });
-        }
-      }
-      const woven = calls.concat(stampedTrail);
-      let html = '';
-      if (woven.some((c) => typeof c.at === 'number')) {
-        html += renderInterleavedAssistant(m, woven);
-      } else {
-        const parsed = parseThinking(m.content || '');
-        parsed.segments.forEach((seg, i) => {
-          const open = seg.live || (m._streaming && i === parsed.segments.length - 1);
-          html += '<details class="agent-chat-think"' + (open ? ' open' : '') + '><summary>' + (seg.live ? 'Thinking…' : 'Thinking') + '</summary><div class="agent-chat-think-content">' + esc(seg.text) + '</div></details>';
-        });
-        if (calls.length) html += '<div class="agent-chat-toolcalls">' + calls.map(renderToolCard).join('') + '</div>';
-        if (parsed.content) html += '<div class="agent-chat-msg agent-chat-msg-assistant' + (m.error ? ' agent-chat-msg-error' : '') + '">' + md(parsed.content) + '</div>';
-      }
-      for (const field of Object.keys(trails)) {
-        const entries = (trails[field].entries || [])
-          .filter((e) => typeof e.at !== 'number')
-          .map((e) => renderToolCard({ name: e.name || field, arguments: e.args, result: e.result, status: e.status || (e.ok === false ? 'error' : 'done') }));
-        if (entries.length) html += '<div class="agent-chat-toolcalls">' + entries.join('') + '</div>';
-      }
-      if (!html && m._streaming) html += '<div class="agent-chat-msg agent-chat-msg-assistant agent-chat-msg-empty">…</div>';
+      let html = assistantHtml(m);
+      if (m._streaming) html += busyHtml();
       inner = html;
     }
     return '<div class="agent-chat-turn agent-chat-turn-' + m.role + '" data-id="' + esc(m.id) + '">' + inner + '</div>';
   }
 
+  // A patch re-renders the turn; the phase offset keeps the wave from restarting on every chunk.
+  function busyHtml() {
+    return '<div class="agent-chat-busy" role="status" aria-label="The agent is working" style="--lag:' + -(Date.now() % 1200) + 'ms">' +
+      '<i></i><i></i><i></i></div>';
+  }
+  // An agent's question (ACP form elicitation), as the web's ask card: one button per option, a field per free value.
+  function askFields(schema) {
+    const props = schema && schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+    const req = new Set(Array.isArray(schema && schema.required) ? schema.required : []);
+    const consts = (xs) => (Array.isArray(xs) && xs.every((o) => o && 'const' in o) ? xs.map((o) => ({ value: o.const, label: o.title != null ? o.title : String(o.const) })) : null);
+    return Object.entries(props).map(([key, p]) => {
+      const x = p || {};
+      const opts = Array.isArray(x.enum) ? x.enum.map((v, i) => ({ value: v, label: x.enumNames && x.enumNames[i] != null ? x.enumNames[i] : String(v) })) : consts(x.oneOf) || consts(x.anyOf);
+      const items = x.type === 'array' ? (x.items || {}) : null;
+      const multi = items ? (Array.isArray(items.enum) ? items.enum.map((v) => ({ value: v, label: String(v) })) : consts(items.anyOf)) : null;
+      const type = opts ? 'choice' : multi ? 'multi' : x.type === 'boolean' ? 'boolean' : x.type === 'number' || x.type === 'integer' ? 'number' : x.type === 'string' ? 'text' : null;
+      return type ? { key, type, opts: opts || multi, title: x.title || '', description: x.description || '', required: req.has(key),
+        integer: x.type === 'integer', def: x.default, long: x.format === 'textarea' || (x.maxLength || 0) > 200 } : null;
+    }).filter(Boolean);
+  }
+  const askChosen = {};  // ask id → field key → the option picked (a choice whose answer still needs other fields)
+  function askFieldHtml(a, f, n) {
+    const label = f.title || (n > 1 ? f.key : '');
+    const head = label || f.description ? '<div class="ask-label">' + (label ? '<b>' + esc(label) + '</b>' : '') + (f.required && n > 1 ? ' <span class="sub">*</span>' : '') +
+      (f.description ? ' <span class="sub">' + esc(f.description) + '</span>' : '') + '</div>' : '';
+    const k = esc(f.key);
+    if (f.type === 'choice') {
+      const cur = (askChosen[a.id] || {})[f.key];
+      return '<div class="ask-field" data-key="' + k + '">' + head + '<div class="ask-opts">' + f.opts.map((o, i) =>
+        '<button type="button" class="ask-opt' + (cur === o.value ? ' on' : '') + '" data-ask="' + esc(a.id) + '" data-askkey="' + k + '" data-askopt="' + i + '">' + esc(o.label) + '</button>').join('') + '</div></div>';
+    }
+    if (f.type === 'multi') {
+      return '<div class="ask-field" data-key="' + k + '">' + head + '<div class="ask-opts">' + f.opts.map((o, i) =>
+        '<label class="ask-check"><input type="checkbox" name="' + k + '" value="' + i + '"' + (Array.isArray(f.def) && f.def.includes(o.value) ? ' checked' : '') + '> ' + esc(o.label) + '</label>').join('') + '</div></div>';
+    }
+    if (f.type === 'boolean') {
+      return '<label class="ask-field ask-check" data-key="' + k + '"><input type="checkbox" name="' + k + '"' + (f.def ? ' checked' : '') + '> <span>' + esc(f.title || f.key) +
+        (f.description ? ' <span class="sub">' + esc(f.description) + '</span>' : '') + '</span></label>';
+    }
+    const v = f.def == null ? '' : esc(String(f.def));
+    const ph = n === 1 || !askFields(a.schema).some((x) => x.type === 'choice') ? 'Your answer' : 'Or type an answer';
+    const input = f.type === 'number' ? '<input class="ask-input" type="number" step="' + (f.integer ? '1' : 'any') + '" name="' + k + '" value="' + v + '">'
+      : f.long ? '<textarea class="ask-input" rows="3" name="' + k + '">' + v + '</textarea>'
+      : '<input class="ask-input" type="text" name="' + k + '" placeholder="' + ph + '" value="' + v + '">';
+    return '<div class="ask-field" data-key="' + k + '">' + head + input + '</div>';
+  }
+  function asksHtml() {
+    return (state.asks || []).map((a) => {
+      const q = '<div class="ask-q">' + codicon('comment-discussion') + '<span><b>' + esc(a.agent) + ' asks</b> · ' + esc(a.message || 'The agent has a question') + '</span></div>';
+      if (a.mode === 'url') {
+        return '<div class="agent-chat-askcard" data-askid="' + esc(a.id) + '">' + q + (a.url ? '<div class="sub ask-url">' + esc(a.url) + '</div>' : '') +
+          '<div class="ask-acts"><button type="button" class="primary" data-askact="accept" data-ask="' + esc(a.id) + '">I will open it</button>' +
+          '<button type="button" data-askact="decline" data-ask="' + esc(a.id) + '">Dismiss</button></div></div>';
+      }
+      const fields = askFields(a.schema);
+      const onlyChoice = fields.length === 1 && fields[0].type === 'choice';
+      return '<form class="agent-chat-askcard" data-askid="' + esc(a.id) + '">' + q + fields.map((f) => askFieldHtml(a, f, fields.length)).join('') +
+        '<div class="ask-acts">' + (onlyChoice ? '' : '<button type="submit" class="primary">Submit</button>') +
+        '<button type="button" data-askact="decline" data-ask="' + esc(a.id) + '" title="Decline to answer">Dismiss</button></div></form>';
+    }).join('');
+  }
+  function askContent(a, form, extra) {
+    const out = {}; const missing = [];
+    for (const f of askFields(a.schema)) {
+      let v;
+      if (f.key in extra) v = extra[f.key];
+      else if (f.type === 'choice') v = (askChosen[a.id] || {})[f.key];
+      else if (f.type === 'multi') v = Array.from(form.querySelectorAll('input[name="' + CSS.escape(f.key) + '"]:checked')).map((el) => f.opts[Number(el.value)].value);
+      else if (f.type === 'boolean') v = !!(form.querySelector('input[name="' + CSS.escape(f.key) + '"]') || {}).checked;
+      else { const el = form.querySelector('[name="' + CSS.escape(f.key) + '"]'); v = el ? el.value.trim() : ''; }
+      const filled = f.type === 'multi' ? v.length > 0 : f.type === 'boolean' ? true : v !== undefined && v !== null && v !== '';
+      if (!filled) { if (f.required) missing.push(f.key); continue; }
+      out[f.key] = f.type === 'number' ? (f.integer ? Math.trunc(Number(v)) : Number(v)) : v;
+    }
+    return { content: out, missing };
+  }
+  function answerAsk(id, answer) {
+    delete askChosen[id];
+    vscode.postMessage({ type: 'answerAsk', id, answer });
+  }
+  function bindAsks() {
+  elAsks.addEventListener('click', (e) => {
+    const opt = e.target.closest('[data-askopt]');
+    if (opt) {
+      const a = (state.asks || []).find((x) => x.id === opt.dataset.ask); if (!a) return;
+      const f = askFields(a.schema).find((x) => x.key === opt.dataset.askkey); if (!f) return;
+      const value = f.opts[Number(opt.dataset.askopt)].value;
+      const form = opt.closest('form');
+      const got = askContent(a, form, { [f.key]: value });
+      if (!got.missing.length) { answerAsk(a.id, { action: 'accept', content: got.content }); return; }  // one click answers when nothing else is needed
+      askChosen[a.id] = Object.assign(askChosen[a.id] || {}, { [f.key]: value });
+      form.querySelectorAll('[data-askkey="' + CSS.escape(f.key) + '"]').forEach((b) => b.classList.toggle('on', b === opt));
+      return;
+    }
+    const act = e.target.closest('[data-askact]');
+    if (act) answerAsk(act.dataset.ask, act.dataset.askact === 'accept' ? { action: 'accept', content: {} } : { action: 'decline' });
+  });
+  elAsks.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target; const a = (state.asks || []).find((x) => x.id === form.dataset.askid); if (!a) return;
+    const got = askContent(a, form, {});
+    if (got.missing.length) { const el = form.querySelector('[data-key="' + CSS.escape(got.missing[0]) + '"]'); if (el) el.classList.add('missing'); return; }
+    answerAsk(a.id, { action: 'accept', content: got.content });
+  });
+  elAsks.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.target.tagName !== 'INPUT') return;
+    e.preventDefault(); e.target.form && e.target.form.requestSubmit();
+  });
+  }
   function agentStatusKind(phase) {
     const p = (phase || '').toLowerCase();
     if (/run|ready|deployed|active/.test(p)) return 'ready';
@@ -244,87 +400,97 @@
     if (/fail|error|crash|backoff/.test(p)) return 'unreachable';
     return 'probing';
   }
-  function activeAgentKey() {
-    if (activeTab !== 'chat') {
-      const t = (state.terminals || []).find((x) => x.id === activeTab);
-      if (t) {
-        const ag = (state.agents || []).find((a) => a.name === t.name && a.namespace === t.namespace);
-        if (ag) return ag.key;
-      }
-    }
-    return state.selectedKey;
-  }
   function agentListHtml() {
     const a = state.agents || [];
-    const activeKey = activeAgentKey();
+    const activeKey = state.selectedKey;
     const head = '<div class="agent-chat-aglist-head" data-act="toggleAgents">' +
       '<span class="chev">' + codicon(agentsCollapsed ? 'chevron-right' : 'chevron-down') + '</span>' +
       '<span class="label">Agents (' + a.length + ')</span>' +
       '<button class="agent-chat-iconbtn" data-act="refreshAgents" title="Refresh agents">' + icon('arrow-path') + '</button></div>';
     if (agentsCollapsed) return head;
-    const notice = state.inWorkspace ? '' :
-      '<div class="agent-chat-aglist-notice">' + icon('arrow-right-on-rectangle') +
-      '<span>These agents run in a remote workspace, not this local session. Connect to an agent’s workspace to work alongside it.</span></div>';
-    if (!a.length) return head + notice + '<div class="agent-chat-aglist-empty">No agent deployments.</div>';
+    if (!a.length) return head + '<div class="agent-chat-aglist-empty">No agents.</div>';
     const rows = a.map((x) => {
-      const canConnect = !state.inWorkspace && x.sessionId && x.workspaceName;
-      const connectBtns = canConnect
-        ? '<button class="agent-chat-iconbtn agent-chat-agrow-connect" data-act="connectWorkspace" data-key="' + esc(x.key) + '" title="Connect to ' + esc(x.workspaceName) + ' (this window)">' + codicon('remote') + '</button>' +
-          '<button class="agent-chat-iconbtn agent-chat-agrow-connect" data-act="connectWorkspace" data-newwindow="1" data-key="' + esc(x.key) + '" title="Connect to ' + esc(x.workspaceName) + ' (new window)">' + codicon('link-external') + '</button>'
-        : '';
       return '<div class="agent-chat-agrow' + (x.key === activeKey ? ' active' : '') + '" data-act="chooseAgent" data-key="' + esc(x.key) + '" title="' + esc(x.namespace + ' · ' + (x.phase || '')) + '">' +
         '<span class="agent-chat-status agent-chat-status--' + agentStatusKind(x.phase) + '"></span>' +
         '<span class="agent-chat-agrow-name">' + esc(x.name) + '</span>' +
         (x.chat ? '<span class="agent-chat-agrow-kind" title="chat">' + codicon('comment-discussion') + '</span>' : '') +
-        (x.chat ? bypassBtn('agent', x.key, 'every chat with ' + x.name) : '') +
-        (!x.chat && x.terminal ? '<button class="agent-chat-iconbtn agent-chat-agrow-term" data-act="openTerminal" data-key="' + esc(x.key) + '" title="Open a shell on ' + esc(x.name) + '">' + icon('command-line') + '</button>' : '') +
-        connectBtns + '</div>';
+        '</div>';
     }).join('');
-    return head + notice + '<div class="agent-chat-aglist-body">' + rows + '</div>';
+    return head + '<div class="agent-chat-aglist-body">' + rows + '</div>';
   }
-  function bypassOn(scope, id) {
-    return !!(state.bypass || {})['' + scope + ':' + id];
+  function askMode() {
+    const b = state.bypass || {};
+    if (b['agent:' + state.selectedKey]) return 'agent';
+    if (state.sessionId && b['session:' + state.sessionId]) return 'session';
+    return 'ask';
   }
-  function bypassBtn(scope, id, label, withText) {
-    if (!state.localAccess || !id) return '';
-    const on = bypassOn(scope, id);
-    const title = on
-      ? 'Asking is OFF for ' + label + '. The agent reads, writes and runs commands here without a prompt. Click to start asking again.'
-      : 'Asking is ON for ' + label + '. Every read, write and command needs your approval. Click to stop asking.';
-    return '<button type="button" role="switch" class="agent-chat-switchwrap' + (on ? ' on' : '') +
-      '" data-act="toggleBypass" data-scope="' + esc(scope) + '" data-bid="' + esc(id) +
-      '" data-on="' + (on ? '1' : '0') + '" title="' + esc(title) + '" aria-checked="' + (on ? 'true' : 'false') +
-      '" aria-label="Bypass permission prompts for ' + esc(label) + '">' +
-      (withText ? '<span class="agent-chat-switch-label">' + (on ? 'No prompts' : 'Ask') + '</span>' : '') +
-      '<span class="agent-chat-switch"><span class="agent-chat-switch-knob"></span></span></button>';
+  const ASK = [
+    ['ask', 'shield-check', 'Ask first', 'Every read, write and command in this window needs your OK'],
+    ['session', 'bolt', 'Allow in this chat', 'No prompts in this chat'],
+    ['agent', 'bolt', 'Allow in every chat', 'No prompts in any chat with this agent'],
+  ];
+  function localHtml() {
+    if (!state.localAvailable) return '';
+    const folder = state.localFolder || 'this folder';
+    const shared = !!state.localAttached;
+    const share = '<button class="agent-chat-iconbtn agent-chat-share' + (shared ? '' : ' off') + '" data-act="shareWorkspace" aria-pressed="' + shared + '" title="' +
+      esc(shared ? folder + ' is shared with this agent. Click to stop sharing it.' : folder + ' is not shared. Click to let this agent work in it.') + '">' + icon('link') + '</button>';
+    const mode = askMode();
+    const cur = ASK.find((x) => x[0] === mode);
+    const menu = showAsk
+      ? '<div class="agent-chat-menu" role="menu">' + ASK.map(([v, ic, label, hint]) => {
+        const off = v === 'session' && !state.sessionId;
+        return '<button role="menuitemradio" aria-checked="' + (v === mode) + '" data-act="setAsk" data-mode="' + v + '"' + (off ? ' disabled' : '') + '>' +
+          icon(ic) + '<span><b>' + label + '</b><small>' + hint + '</small></span></button>';
+      }).join('') + '</div>'
+      : '';
+    return '<span class="agent-chat-local">' + share +
+      '<span class="agent-chat-askwrap"><button class="agent-chat-iconbtn agent-chat-ask' + (mode === 'ask' ? '' : ' open') + '" data-act="askMenu" aria-haspopup="menu" aria-expanded="' + showAsk +
+      '" title="' + esc(cur[2] + ': ' + cur[3] + (shared ? '' : '. Applies when this window\'s folder is shared.')) + '">' + icon(cur[1]) + '</button>' + menu + '</span></span>';
   }
 
-  const PROTOCOL_CHIPS = {
-    acp: { text: 'ACP', title: 'Agent Client Protocol — the agent owns the conversation and streams structured tool calls. Its pod-side tools run unprompted; only what it asks to do on this machine is gated here.' },
-  };
-  function protocolChipHtml() {
-    const chip = PROTOCOL_CHIPS[state.protocol];
-    if (!chip) return '';
-    return '<span class="agent-chat-proto agent-chat-proto--' + esc(state.protocol) + '" title="' + esc(chip.title) + '">' + esc(chip.text) + '</span>';
+  function acceptsImages() {
+    const c = state.capabilities;
+    return !c || !!(c.promptCapabilities && c.promptCapabilities.image);
+  }
+  function baseName(p) {
+    const parts = String(p || '').split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+  }
+  function clientsBtn() {
+    const n = (state.clients || []).length;
+    const title = !n ? 'No windows connected to this chat yet' : n === 1 ? 'Connected: this window' : n + ' windows connected to this chat';
+    return '<button class="agent-chat-iconbtn agent-chat-clientsbtn" data-act="clients" title="' + title + '" aria-label="' + title + '"' +
+      (showClients ? ' aria-pressed="true"' : '') + '>' + icon('computer-desktop') + (n ? '<span class="agent-chat-count">' + n + '</span>' : '') + '</button>';
+  }
+  function clientsHtml() {
+    const list = state.clients || [];
+    if (!showClients) return '';
+    if (!list.length) return '<div class="agent-chat-clients"><div class="sub">No windows connected yet. This one connects when the chat opens or you send.</div></div>';
+    const me = list.find((c) => c.id === state.clientId);
+    const myPerson = me && me.person ? me.person.id : null;
+    const rows = list.map((c) => {
+      const mine = c.id === state.clientId;
+      const person = c.person && c.person.id !== myPerson ? (c.person.name || c.person.id) : '';
+      return '<li' + (mine ? ' class="me"' : '') + ' title="' + esc([c.name, c.workspace || 'no folder', person].filter(Boolean).join(' — ')) + '">' +
+        '<b>' + esc(c.name) + '</b>' + (c.workspace ? ' <span>' + esc(baseName(c.workspace)) + '</span>' : '') +
+        (person ? ' <span>' + esc(person) + '</span>' : '') + (mine ? ' <em>this window</em>' : '') + '</li>';
+    }).join('');
+    return '<div class="agent-chat-clients"><div class="sub">Connected to this chat</div><ul>' + rows + '</ul></div>';
   }
   function headerHtml() {
     if (!state.selected) return '';
     const sub = state.sub ? ' <span class="sub">· ' + esc(state.sub) + '</span>' : '';
     const sk = state.status && state.status.kind ? state.status.kind : 'probing';
-    return '<span class="agent-chat-status agent-chat-status--' + sk + '" title="' + esc((state.status && state.status.detail) || sk) + '"></span>' +
+    const surfaces = state.surfaces || {};
+    return clientsBtn() +
+      '<span class="agent-chat-status agent-chat-status--' + sk + '" title="' + esc((state.status && state.status.detail) || sk) + '"></span>' +
       '<span class="label">' + esc(state.selected) + sub + '</span>' +
-      protocolChipHtml() +
-      bypassBtn('session', state.sessionId, 'this chat', true) +
+      localHtml() +
       '<button class="agent-chat-iconbtn" data-act="history" title="History"' + (showHistory ? ' aria-pressed="true"' : '') + '>' + icon('clock') + '</button>' +
+      (surfaces.artifacts ? '<button class="agent-chat-iconbtn" data-act="artifacts" title="Artifacts">' + icon('files') + '</button>' : '') +
+      (surfaces.terminal ? '<button class="agent-chat-iconbtn" data-act="terminal" title="Agent terminal">' + icon('terminal') + '</button>' : '') +
       '<button class="agent-chat-iconbtn" data-act="new" title="New chat">' + icon('plus') + '</button>';
-  }
-  function tabsHtml() {
-    let html = '<button class="agent-chat-tab' + (activeTab === 'chat' ? ' active' : '') + '" data-tab="chat">' + codicon('comment-discussion') + ' Chat</button>';
-    for (const t of state.terminals) {
-      html += '<button class="agent-chat-tab' + (activeTab === t.id ? ' active' : '') + '" data-tab="' + esc(t.id) + '">' + icon('command-line') + ' ' + esc(t.label) +
-        '<span class="agent-chat-tab-close" data-tabclose="' + esc(t.id) + '">✕</span></button>';
-    }
-    return html;
   }
   function sessionRowHtml(s) {
     return '<div class="agent-chat-session' + (s.id === state.sessionId ? ' agent-chat-session--active' : '') + '" data-sid="' + esc(s.id) + '">' +
@@ -332,9 +498,9 @@
       '<div class="agent-chat-session-title">' + esc(s.title || 'New chat') +
       (s.stale ? '<span class="agent-chat-session-badge" title="This conversation moved on somewhere else — opening it reloads from the agent">updated elsewhere</span>' : '') +
       '</div>' +
-      '<div class="agent-chat-session-meta">' + fmtTime(s.updatedAt || s.createdAt) + ' · ' + (s.messageCount || 0) + ' msgs</div></div>' +
+      '<div class="agent-chat-session-meta">' + fmtTime(s.updatedAt || s.createdAt) +
+      (s.windows && s.windows.length ? ' · open in ' + esc(s.windows.join(', ')) : s.messageCount ? ' · ' + s.messageCount + ' msgs' : '') + '</div></div>' +
       '<div class="agent-chat-session-actions">' +
-      bypassBtn('session', s.id, 'this chat') +
       '<button class="agent-chat-iconbtn" data-act="rename" data-sid="' + esc(s.id) + '" title="Rename">' + icon('pencil-square') + '</button>' +
       '<button class="agent-chat-iconbtn" data-act="delete" data-sid="' + esc(s.id) + '" title="Delete">' + icon('trash') + '</button>' +
       '</div></div>';
@@ -376,54 +542,77 @@
       '<div class="agent-chat-history-search"><input id="sessionSearch" type="search" placeholder="Search chats…" value="' + esc(sessionQuery) + '"></div>' +
       '<div class="agent-chat-history-list">' + body + '</div></div>';
   }
+  function bannerHtml() {
+    const b = state.banner;
+    if (!b) return '';
+    return '<div class="agent-chat-banner"><span class="agent-chat-status agent-chat-status--ready"></span>' +
+      '<span><b>' + esc(b.role || 'A sub-agent') + '</b> is working in your editor (' + esc((b.verbs || []).join(', ')) + ')' + (b.reason ? ' · ' + esc(b.reason) : '') + '</span>' +
+      '<button class="agent-chat-banner-btn" data-act="revokeEditor" title="Take the editor back">Revoke</button></div>';
+  }
   function chatSurfaceHtml() {
     if (showHistory) return historyHtml();
     if (!state.selected) {
       const hint = (state.agents || []).length
-        ? 'Pick an agent above — chat opens for ACP agents, a terminal for the rest.'
-        : 'No agent deployments found.';
+        ? 'Pick an agent above to chat.'
+        : 'No agents found.';
       return '<div class="agent-chat-list"><div class="agent-chat-empty">' + codicon('comment-discussion') + '<div>' + esc(hint) + '</div></div></div>';
     }
     if (!state.messages.length) {
-      return '<div class="agent-chat-list"><div class="agent-chat-empty">' + codicon('comment-discussion') + '<div>Ask ' + esc(state.selected) + ' anything.</div></div></div>';
+      const recent = state.sessionId ? [] : (state.sessions || []).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 5);
+      const pick = recent.length
+        ? '<div class="agent-chat-recent"><div class="agent-chat-session-group">Recent chats</div>' + recent.map(sessionRowHtml).join('') +
+          ((state.sessions || []).length > recent.length ? '<button class="agent-chat-history-toggle" data-act="history">All chats</button>' : '') + '</div>'
+        : '';
+      return clientsHtml() + bannerHtml() + '<div class="agent-chat-list"><div class="agent-chat-empty">' + codicon('comment-discussion') + '<div>Ask ' + esc(state.selected) + ' anything.</div></div>' + pick + '</div>';
     }
-    return '<div class="agent-chat-list">' + state.messages.map(renderMessage).join('') + '</div>';
+    return clientsHtml() + bannerHtml() + '<div class="agent-chat-list">' + state.messages.map(renderMessage).join('') + '</div>';
+  }
+  function transcriptOnScreen() {
+    return !showHistory && !!state.selected && state.messages.length > 0;
   }
 
   const elAgentList = document.createElement('div'); elAgentList.className = 'agent-chat-aglist';
   const elHeader = document.createElement('div'); elHeader.className = 'agent-chat-header';
-  const elTabs = document.createElement('div'); elTabs.className = 'agent-chat-tabbar';
   const elSurface = document.createElement('div'); elSurface.className = 'agent-chat-surface';
   const elChat = document.createElement('div'); elChat.className = 'agent-chat-chatsurface';
   elSurface.appendChild(elChat);
+  const elAsks = document.createElement('div'); elAsks.className = 'agent-chat-asks';
   const elComposer = document.createElement('form'); elComposer.className = 'agent-chat-composer';
-  root.appendChild(elAgentList); root.appendChild(elTabs); root.appendChild(elHeader); root.appendChild(elSurface); root.appendChild(elComposer);
+  root.appendChild(elAgentList); root.appendChild(elHeader); root.appendChild(elSurface); root.appendChild(elAsks); root.appendChild(elComposer);
+  bindAsks();
   buildComposer(elComposer);
 
+  // State arrives every second while a chat is busy; rewriting unchanged buttons kept their tooltips from ever showing.
+  const shown = new WeakMap();
+  function setHtml(el, html) {
+    if (shown.get(el) === html) return;
+    el.innerHTML = html;
+    shown.set(el, html);
+  }
   function renderAgentList() {
     elAgentList.classList.toggle('agent-chat-aglist--collapsed', agentsCollapsed);
-    elAgentList.innerHTML = agentListHtml();
+    setHtml(elAgentList, agentListHtml());
   }
 
   let listPinned = true;
   function render() {
     renderAgentList();
-    elHeader.innerHTML = headerHtml();
-    elTabs.innerHTML = tabsHtml();
-    elTabs.style.display = (state.selected || state.terminals.length) ? '' : 'none';
-    syncTermHosts();
-    if (activeTab === 'chat') {
+    setHtml(elHeader, headerHtml());
+    setHtml(elAsks, asksHtml());
+    if (transcriptOnScreen()) renderTranscript();
+    else {
+      surfaceMode = '';
       elChat.innerHTML = chatSurfaceHtml();
       highlightIn(elChat);
-      bindSessionSearch();
     }
-    applyTabVisibility();
+    bindSessionSearch();
+    elHeader.style.display = state.selected ? '' : 'none';
     updateComposer();
     scrollBottom();
     if (focusComposerNext) { focusComposerNext = false; focusComposer(); }
   }
   function focusComposer() {
-    if (activeTab !== 'chat' || showHistory || !state.selected) return;
+    if (showHistory || !state.selected) return;
     const input = elComposer.querySelector('#input');
     if (!input) return;
     input.focus();
@@ -441,83 +630,63 @@
       input.setSelectionRange(input.value.length, input.value.length);
     }
   }
-  function applyTabVisibility() {
-    elHeader.style.display = (state.selected && activeTab === 'chat') ? '' : 'none';
-    elChat.style.display = activeTab === 'chat' ? '' : 'none';
-    for (const id of Object.keys(terms)) terms[id].host.style.display = activeTab === id ? '' : 'none';
-    if (activeTab !== 'chat' && terms[activeTab]) ensureXterm(activeTab);
-  }
   function scrollBottom() {
     const list = elChat.querySelector('.agent-chat-list');
     if (list && listPinned) list.scrollTop = list.scrollHeight;
   }
+  // Only the turns whose HTML changed are replaced: a selection or an open card elsewhere in the chat survives an update.
+  const turnShown = new WeakMap();
+  let surfaceMode = '';
+  let surfaceHead = '';
+  function renderTranscript() {
+    const head = clientsHtml() + bannerHtml();
+    let list = elChat.querySelector(':scope > .agent-chat-list');
+    if (surfaceMode !== 'transcript' || !list) {
+      elChat.innerHTML = head + '<div class="agent-chat-list"></div>';
+      list = elChat.querySelector(':scope > .agent-chat-list');
+      surfaceMode = 'transcript';
+      surfaceHead = head;
+    } else if (surfaceHead !== head) {
+      while (elChat.firstChild && elChat.firstChild !== list) elChat.removeChild(elChat.firstChild);
+      list.insertAdjacentHTML('beforebegin', head);
+      surfaceHead = head;
+    }
+    noteViewed(list);
+    const byId = new Map();
+    for (const node of Array.from(list.children)) byId.set(node.dataset.id, node);
+    state.messages.forEach((m, i) => {
+      const html = renderMessage(m);
+      let node = byId.get(m.id);
+      byId.delete(m.id);
+      if (!node || turnShown.get(node) !== html) {
+        const restore = node ? keepViewed(node) : null;
+        const tmp = document.createElement('div'); tmp.innerHTML = html;
+        const fresh = tmp.firstElementChild;
+        if (node) node.replaceWith(fresh);
+        node = fresh;
+        turnShown.set(node, html);
+        highlightIn(node);
+        if (restore) restore(node);
+      }
+      if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
+    });
+    for (const stale of byId.values()) stale.remove();
+  }
   function patchMessage(m) {
-    if (activeTab !== 'chat') return;
     const sel = window.CSS && CSS.escape ? CSS.escape(m.id) : m.id;
     const node = elChat.querySelector('.agent-chat-turn[data-id="' + sel + '"]');
     if (!node) { render(); return; }
-    const tmp = document.createElement('div'); tmp.innerHTML = renderMessage(m);
+    noteViewed(node);
+    const html = renderMessage(m);
+    if (turnShown.get(node) === html) return;
+    const restore = keepViewed(node);
+    const tmp = document.createElement('div'); tmp.innerHTML = html;
     const fresh = tmp.firstElementChild;
     node.replaceWith(fresh);
+    turnShown.set(fresh, html);
     highlightIn(fresh);
+    restore(fresh);
     scrollBottom();
-  }
-
-  function cssVar(n) { return getComputedStyle(document.body).getPropertyValue(n).trim(); }
-  function xtermTheme() {
-    return {
-      background: cssVar('--vscode-terminal-background') || cssVar('--vscode-panel-background') || '#1e1e1e',
-      foreground: cssVar('--vscode-terminal-foreground') || cssVar('--vscode-foreground') || '#cccccc',
-      cursor: cssVar('--vscode-terminalCursor-foreground') || cssVar('--vscode-foreground') || '#cccccc',
-    };
-  }
-  function syncTermHosts() {
-    for (const t of state.terminals) {
-      if (!terms[t.id]) {
-        const host = document.createElement('div'); host.className = 'agent-chat-term'; host.dataset.id = t.id;
-        elSurface.appendChild(host);
-        terms[t.id] = { host, term: null, fit: null, buf: [] };
-      }
-      if (!seenTerms.has(t.id)) { seenTerms.add(t.id); activeTab = t.id; }  // auto-focus a newly opened terminal
-    }
-    const live = new Set(state.terminals.map((t) => t.id));
-    for (const id of Object.keys(terms)) {
-      if (!live.has(id)) {
-        try { terms[id].term && terms[id].term.dispose(); } catch { /* */ }
-        terms[id].host.remove();
-        delete terms[id];
-        seenTerms.delete(id);
-        if (activeTab === id) activeTab = 'chat';
-      }
-    }
-  }
-  function ensureXterm(id) {
-    const slot = terms[id];
-    if (!slot || slot.term || !window.Terminal) return;
-    const term = new window.Terminal({ fontSize: 13, fontFamily: cssVar('--vscode-editor-font-family') || 'monospace', cursorBlink: true, scrollback: state.terminalScrollback || 1000, theme: xtermTheme() });
-    const FitAddon = (window.FitAddon && window.FitAddon.FitAddon) || window.FitAddon;
-    let fit = null;
-    if (FitAddon) { fit = new FitAddon(); term.loadAddon(fit); }
-    term.open(slot.host);
-    slot.term = term; slot.fit = fit;
-    try { fit && fit.fit(); } catch { /* zero size during transition */ }
-    term.onData((d) => vscode.postMessage({ type: 'termInput', id, data: d }));
-    term.onResize(({ cols, rows }) => vscode.postMessage({ type: 'termResize', id, cols, rows }));
-    for (const b of slot.buf) term.write(b);
-    slot.buf = [];
-    vscode.postMessage({ type: 'termResize', id, cols: term.cols, rows: term.rows });
-    term.focus();
-  }
-  function fitTerm(id) {
-    const slot = terms[id];
-    if (!slot) return;
-    if (!slot.term) { ensureXterm(id); return; }
-    try { slot.fit && slot.fit.fit(); } catch { /* zero size during transition */ }
-  }
-  function writeTerm(id, bytes) {
-    const slot = terms[id];
-    if (slot && slot.term) slot.term.write(bytes);
-    else { (terms[id] = terms[id] || { buf: [] }); terms[id].buf.push(bytes); }
   }
 
   function renderChips() {
@@ -529,23 +698,36 @@
       const prev = k === 'image' ? '<img src="' + esc(src) + '">' : k === 'video' ? '<video src="' + esc(src) + '" muted></video>' : '<span>' + (k === 'pdf' ? '📄' : '📎') + '</span>';
       return '<div class="agent-chat-chip">' + prev + '<span class="agent-chat-chip-name">' + esc(a.name) + '</span><button class="agent-chat-chip-remove" data-rm="' + i + '">✕</button></div>';
     }).join('');
+    updateSendEnabled();
   }
   function streamingElsewhere() {
     return !!state.streaming && !!state.streamingSessionId && state.streamingSessionId !== state.sessionId;
   }
   function updateComposer() {
-    elComposer.style.display = state.selected && activeTab === 'chat' && !showHistory ? '' : 'none';
+    elComposer.style.display = state.selected && !showHistory ? '' : 'none';
     const send = elComposer.querySelector('#send');
     if (send) {
       const elsewhere = streamingElsewhere();
-      send.innerHTML = state.stopping ? icon('stop') + ' Stopping…'
-        : elsewhere ? icon('clock') + ' Busy'
-        : state.streaming ? icon('stop') + ' Stop'
-        : icon('paper-airplane') + ' Send';
+      const label = state.stopping ? 'Stopping…' : state.readOnly ? 'This chat is read-only' : elsewhere ? 'Busy in another chat'
+        : state.streaming ? 'Stop' : 'Send (Enter)';
+      const ic = state.streaming && !elsewhere ? 'stop' : 'arrow-up';
+      if (send.dataset.icon !== ic) { send.innerHTML = icon(ic); send.dataset.icon = ic; }
+      send.title = label;
+      send.setAttribute('aria-label', label);
       send.classList.toggle('stop', !!state.streaming && !elsewhere);
-      send.disabled = !!state.stopping || elsewhere;
+      updateSendEnabled();
     }
+    const typedInput = elComposer.querySelector('#input');
+    if (typedInput) typedInput.placeholder = state.readOnly ? 'This chat is read-only' : state.reconnecting ? 'Reconnecting…' : 'Message ' + (state.selected || 'the agent') + '…';
+    const attach = elComposer.querySelector('#attach');
+    if (attach) {
+      attach.disabled = !acceptsImages();
+      attach.title = acceptsImages() ? 'Attach files' : 'This agent does not accept images';
+    }
+    const slash = elComposer.querySelector('#slash');
+    if (slash) slash.disabled = !!state.readOnly;
     renderChips();
+    renderCtx();
     const typed = elComposer.querySelector('#input');
     if (typed && cmds.items.length) openCmds(typed.value);
     const quiet = elComposer.querySelector('#quiet');
@@ -557,15 +739,42 @@
       }
     }
   }
+  function updateSendEnabled() {
+    const send = elComposer.querySelector('#send');
+    const input = elComposer.querySelector('#input');
+    if (!send) return;
+    const empty = !(input && input.value.trim()) && !attachments.length;
+    send.disabled = !!state.stopping || streamingElsewhere() || !!state.readOnly || (!state.streaming && empty);
+  }
+  function renderCtx() {
+    const box = elComposer.querySelector('#ctx');
+    if (!box) return;
+    const u = state.usage;
+    if (!u || !u.size) { box.innerHTML = ''; return; }
+    const pct = Math.min(100, Math.max(0, (100 * (u.used || 0)) / u.size));
+    const r = 7, c = 2 * Math.PI * r;
+    const n = (x) => Number(x || 0).toLocaleString();
+    const cost = u.cost && u.cost.amount != null ? ' · cost so far ' + (u.cost.currency && u.cost.currency !== 'USD' ? u.cost.currency + ' ' : '$') + Number(u.cost.amount).toFixed(u.cost.amount < 1 ? 3 : 2) : '';
+    const title = 'Context ' + Math.round(pct) + '% used: ' + n(u.used) + ' of ' + n(u.size) + ' tokens' + cost;
+    box.className = 'agent-chat-ctx' + (pct >= 85 ? ' high' : '');
+    box.title = title;
+    box.setAttribute('aria-label', title);
+    box.innerHTML = '<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><circle cx="9" cy="9" r="' + r + '" class="track"></circle>' +
+      '<circle cx="9" cy="9" r="' + r + '" class="fill" stroke-dasharray="' + (c * pct / 100).toFixed(2) + ' ' + c.toFixed(2) + '" transform="rotate(-90 9 9)"></circle></svg>';
+  }
   function buildComposer(c) {
     c.innerHTML =
       '<div class="agent-chat-cmds" id="cmds" hidden></div>' +
       '<div class="agent-chat-quiet" id="quiet" hidden></div>' +
       '<div class="agent-chat-chips" id="chips"></div>' +
-      '<div class="agent-chat-composer-row">' +
-      '<button type="button" class="agent-chat-iconbtn" id="attach" title="Attach image">' + icon('arrow-up-tray') + '</button>' +
-      '<textarea class="agent-chat-input" id="input" rows="1" placeholder="Message the agent…"></textarea>' +
-      '<button type="submit" class="agent-chat-send" id="send">' + icon('paper-airplane') + ' Send</button>' +
+      '<div class="agent-chat-entry">' +
+      '<textarea class="agent-chat-input" id="input" rows="2" placeholder="Message the agent…"></textarea>' +
+      '<div class="agent-chat-entry-bar">' +
+      '<button type="button" class="agent-chat-chip-btn agent-chat-slash" id="slash" title="Commands" aria-label="Commands">/</button>' +
+      '<button type="button" class="agent-chat-chip-btn" id="attach" title="Attach files">' + icon('files') + '</button>' +
+      '<span class="agent-chat-ctx" id="ctx"></span>' +
+      '<button type="submit" class="agent-chat-send" id="send" title="Send (Enter)" aria-label="Send">' + icon('arrow-up') + '</button>' +
+      '</div>' +
       '<input type="file" id="file" accept="image/*,video/*,audio/*" multiple hidden>' +
       '</div>';
     const input = c.querySelector('#input');
@@ -585,6 +794,12 @@
     input.addEventListener('input', () => {
       input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 192) + 'px';
       openCmds(input.value);
+      updateSendEnabled();
+    });
+    c.querySelector('#slash').addEventListener('click', () => {
+      if (!input.value.startsWith('/')) input.value = '/';
+      input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+      openCmds(input.value); updateSendEnabled();
     });
     input.addEventListener('blur', () => setTimeout(closeCmds, 120));
     c.querySelector('#cmds').addEventListener('mousedown', (e) => {
@@ -669,46 +884,47 @@
   }
 
   root.addEventListener('click', (e) => {
-    const tc = e.target.closest('[data-tabclose]');
-    if (tc) { e.stopPropagation(); vscode.postMessage({ type: 'termClose', id: tc.dataset.tabclose }); return; }
-    const tab = e.target.closest('[data-tab]');
-    if (tab) {
-      activeTab = tab.dataset.tab;
-      elTabs.innerHTML = tabsHtml();
-      renderAgentList(); // active-tab change moves the highlighted agent row
-      if (activeTab === 'chat') { elChat.innerHTML = chatSurfaceHtml(); highlightIn(elChat); }
-      applyTabVisibility();
-      if (activeTab !== 'chat') { fitTerm(activeTab); terms[activeTab] && terms[activeTab].term && terms[activeTab].term.focus(); }
-      updateComposer();
-      scrollBottom();
-      return;
-    }
     const z = e.target.closest('[data-zoom]');
     if (z) { zoom = { src: z.dataset.zoom, kind: z.dataset.zoomkind }; renderZoom(); return; }
-    const el = e.target.closest('[data-act]'); if (!el) return;
+    const el = e.target.closest('[data-act]');
+    if (showAsk && (!el || (el.dataset.act !== 'askMenu' && el.dataset.act !== 'setAsk'))) { showAsk = false; render(); }
+    if (!el) return;
     const act = el.dataset.act, sid = el.dataset.sid;
-    if (act === 'connectWorkspace') { e.stopPropagation(); vscode.postMessage({ type: 'connectWorkspace', id: el.dataset.key, newWindow: el.dataset.newwindow === '1' }); }
-    else if (act === 'chooseAgent') {
-      const ag = (state.agents || []).find((a) => a.key === el.dataset.key);
-      if (ag && ag.chat) { activeTab = 'chat'; }
-      vscode.postMessage({ type: 'chooseAgent', id: el.dataset.key });
-    }
+    if (act === 'chooseAgent') { vscode.postMessage({ type: 'chooseAgent', id: el.dataset.key }); }
     else if (act === 'toggleAgents') { agentsCollapsed = !agentsCollapsed; renderAgentList(); }
     else if (act === 'refreshAgents') { e.stopPropagation(); vscode.postMessage({ type: 'refreshAgents' }); }
-    else if (act === 'openTerminal') { e.stopPropagation(); vscode.postMessage({ type: 'openTerminal', id: el.dataset.key }); }
     else if (act === 'switch') vscode.postMessage({ type: 'switchAgent' });
     else if (act === 'new') { showHistory = false; focusComposerNext = true; vscode.postMessage({ type: 'newChat' }); }
+    else if (act === 'history' && showHistory) { showHistory = false; focusComposerNext = true; render(); }
     else if (act === 'history') { showHistory = true; render(); vscode.postMessage({ type: 'syncSessions' }); }
     else if (act === 'allProjects') { allProjects = !allProjects; render(); }
     else if (act === 'closeHistory') { showHistory = false; focusComposerNext = true; render(); }
     else if (act === 'switchSession') { showHistory = false; focusComposerNext = true; vscode.postMessage({ type: 'switchSession', id: sid }); }
     else if (act === 'delete') { e.stopPropagation(); vscode.postMessage({ type: 'deleteSession', id: sid }); }
     else if (act === 'rename') { e.stopPropagation(); beginRename(sid); }
-    else if (act === 'toggleBypass') {
-      e.stopPropagation();
-      vscode.postMessage({ type: 'toggleBypass', scope: el.dataset.scope, id: el.dataset.bid, on: el.dataset.on !== '1' });
-    }
+    else if (act === 'revokeEditor') { e.stopPropagation(); vscode.postMessage({ type: 'revokeEditor' }); }
+    else if (act === 'askMenu') { e.stopPropagation(); showAsk = !showAsk; render(); }
+    else if (act === 'setAsk') { e.stopPropagation(); showAsk = false; vscode.postMessage({ type: 'setAsk', mode: el.dataset.mode }); render(); }
+    else if (act === 'shareWorkspace') { e.stopPropagation(); vscode.postMessage({ type: 'shareWorkspace', on: !state.localAttached }); }
+    else if (act === 'clients') { e.stopPropagation(); showClients = !showClients; render(); }
+    else if (act === 'artifacts') { e.stopPropagation(); vscode.postMessage({ type: 'artifacts', id: state.sessionId }); }
+    else if (act === 'terminal') { e.stopPropagation(); vscode.postMessage({ type: 'terminal', id: state.sessionId }); }
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (showAsk) { showAsk = false; render(); }
+    else if (showHistory) { showHistory = false; focusComposerNext = true; render(); }
+  });
+  elChat.addEventListener('click', (e) => {
+    const sum = e.target.closest('summary');
+    const d = sum && sum.parentElement;
+    if (d && d.dataset && d.dataset.fold) userOpen.set(d.dataset.fold, !d.open);
+  }, true);
+  elChat.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!d || !d.dataset || !d.dataset.work) return;
+    if (d.open) workOpen.add(d.dataset.work); else workOpen.delete(d.dataset.work);
+  }, true);
   function beginRename(sid) {
     const row = elChat.querySelector('.agent-chat-session[data-sid="' + sid + '"] .agent-chat-session-title');
     if (!row) return;
@@ -731,7 +947,6 @@
     const list = e.target.closest('.agent-chat-list'); if (!list) return;
     listPinned = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
   }, true);
-  window.addEventListener('resize', () => { if (activeTab !== 'chat') fitTerm(activeTab); });
 
   const SYNC_POLL_MS = 20000;
   function requestSync() {
@@ -754,20 +969,52 @@
       patchMessage(msg.message);
       updateComposer();
     }
-    else if (msg.type === 'term') { if (activeTab === msg.id) ensureXterm(msg.id); writeTerm(msg.id, b64ToBytes(msg.data)); }
-    else if (msg.type === 'termExit') { writeTerm(msg.id, new TextEncoder().encode('\r\n\x1b[2m[session ended (' + msg.code + ')]\x1b[0m\r\n')); }
-    else if (msg.type === 'focusTerm') {
-      if (terms[msg.id]) {
-        activeTab = msg.id;
-        elTabs.innerHTML = tabsHtml();
-        renderAgentList(); // highlight the agent whose terminal we focused
-        applyTabVisibility();
-        fitTerm(activeTab);
-        terms[activeTab].term && terms[activeTab].term.focus();
-        updateComposer();
-      }
-    }
   });
+
+  // Our own tooltip: the title bar is rewritten while you hover, and a native one only shows on an element that lives.
+  const tip = document.createElement('div'); tip.className = 'agent-chat-tip'; tip.setAttribute('role', 'tooltip'); tip.hidden = true;
+  document.body.appendChild(tip);
+  let tipFor = null; let tipTimer = 0; let pointer = { x: -1, y: -1 };
+  function tipText(el) {
+    if (el.hasAttribute('title')) {
+      el.dataset.tip = el.getAttribute('title');
+      el.removeAttribute('title');
+      if (el.matches('button, [role="button"]') && !el.hasAttribute('aria-label')) el.setAttribute('aria-label', el.dataset.tip);
+    }
+    return el.dataset.tip || '';
+  }
+  function tipTarget(node) { return node && node.closest ? node.closest('[title],[data-tip]') : null; }
+  function hideTip() { clearTimeout(tipTimer); tipFor = null; tip.hidden = true; }
+  function showTip(el) {
+    const text = tipText(el);
+    if (!text) return;
+    tip.textContent = text; tip.hidden = false;
+    const r = el.getBoundingClientRect(); const t = tip.getBoundingClientRect();
+    const left = Math.max(4, Math.min(r.left + r.width / 2 - t.width / 2, window.innerWidth - t.width - 4));
+    const below = r.bottom + 6;
+    tip.style.left = left + 'px';
+    tip.style.top = (below + t.height > window.innerHeight - 4 ? r.top - t.height - 6 : below) + 'px';
+  }
+  function armTip(el) {
+    if (el === tipFor) return;
+    if (el && tipFor && !tipFor.isConnected && !tip.hidden && tipText(el) === tip.textContent) { tipFor = el; return; }
+    hideTip();
+    if (!el) return;
+    tipText(el);
+    tipFor = el;
+    tipTimer = setTimeout(() => {
+      const now = el.isConnected ? el : tipTarget(document.elementFromPoint(pointer.x, pointer.y));
+      if (now) { tipFor = now; showTip(now); }
+    }, 150);
+  }
+  document.addEventListener('mousemove', (e) => { pointer = { x: e.clientX, y: e.clientY }; }, true);
+  document.addEventListener('mouseover', (e) => armTip(tipTarget(e.target)));
+  document.addEventListener('mouseleave', hideTip);
+  document.addEventListener('mousedown', hideTip, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); }, true);
+  document.addEventListener('scroll', hideTip, true);
+  document.addEventListener('focusin', (e) => { const el = tipTarget(e.target); if (el && el.matches(':focus-visible')) { armTip(el); } });
+  document.addEventListener('focusout', hideTip);
 
   render();
   vscode.postMessage({ type: 'ready' });

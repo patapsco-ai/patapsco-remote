@@ -53,14 +53,13 @@ directly.
   client). Unit-testable in isolation; `npm run check:boundary` enforces that it
   stays free of `vscode` imports.
 - `src/core/chat/` — what a rendered conversation is made of: the panel message
-  and tool-call shapes, the thinking wrapper, the trail merge, and
-  `serializeForStorage`, which decides what survives a reload.
+  and tool-call shapes, the thinking wrapper and the trail merge.
 - `src/core/acp/` — Agent Client Protocol client (JSON-RPC peer, session stream
-  folder, transcript replay, endpoint discovery). Transport-free.
-- `src/core/sessions/` — which agent-side sessions to adopt and when a cached
-  transcript has fallen behind the agent.
-- `src/agentDriver.ts` — one ACP connection per agent per window, with every
-  chat multiplexing its own session over it.
+  folder, local access). Transport-free.
+- `src/core/zipties/` — what the zip-ties gateway gives a client that is not
+  ACP: the replay rows, the discovery document and the browser grant.
+- `src/zipties/` — the zip-ties client: login, REST, the per-chat socket and the
+  controller the chat surfaces share.
 - `src/vscode/adapters/` — thin adapters binding `core` ports to real
   implementations (`ws`, clock, logger, output channel, secret storage).
 - `src/web/` — the browser-hosted client and relay (`just web`). Serves the same

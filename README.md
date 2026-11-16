@@ -14,13 +14,14 @@ Connect to ephemeral dev environments directly from VS Code — create, manage, 
 - **Agent chat** — talk to a deployed agent over the Agent Client Protocol, with
   its tool calls, thinking and media rendered inline. The agent owns the
   conversation, so a chat started on one machine continues on another
-- **Agent terminals** — a pty into an agent's container, in the chat panel or the
-  terminal panel
+- **Browser login** — add a server, click **Login**, and approve one resource
+  grant in the browser. It names the agent when the server has several
 
 ## Requirements
 
 - VS Code 1.93 or later
-- Access to a Patapsco AI Platform server, and a credential for it
+- Access to a Patapsco AI Platform server (v0.2.0 or newer) or a Zip Ties
+  deployment, and a credential for it
 
 ## Install
 
@@ -36,7 +37,8 @@ code --install-extension PatapscoAI.remote
 ## Getting started
 
 1. Open the **Patapsco Remote** panel in the VS Code activity bar
-2. Add your server credential in the settings view
+2. In the settings view, **+ Add Server**, enter the server URL and click
+   **Login** — or paste a credential you minted yourself
 3. Create a new dev pod, or connect to an existing pod or agent workspace
 
 ### Servers with private or self-signed certificates

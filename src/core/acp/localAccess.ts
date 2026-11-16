@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { RpcError, type JsonRpcPeer } from './jsonRpc.js';
 import { M, type ClientCapabilities } from './protocol.js';
@@ -18,6 +19,7 @@ export interface ConsentGate {
 
 export interface LocalFiles {
   read(absolutePath: string): Promise<string>;
+  readBytes?(absolutePath: string): Promise<Uint8Array>;
   write(absolutePath: string, content: string): Promise<void>;
 }
 
@@ -45,22 +47,53 @@ export interface ExitStatus {
   signal: string | null;
 }
 
+/** PUT `body` to a path on the zip-ties API (`/api/v1/…`) with `headers`; false when it did not take it. */
+export type FileUploader = (apiPath: string, headers: Record<string, string>, body: Uint8Array) => Promise<boolean>;
+
 export interface LocalAccess {
   roots: string[];
   gate: ConsentGate;
   files?: LocalFiles;
   write?: boolean;
   spawner?: ProcessSpawner;
+  upload?: FileUploader;
+  host?: { remote: string; hostname?: string };
 }
 
 const DENIED = -32000;
 const DEFAULT_OUTPUT_LIMIT = 1024 * 1024;
+const KEEP_FINISHED = 32;
+/** zip-ties 16 §10, docs/rfd/acp-send-file.md: ACP's fs is text only; zip-ties asks for a whole file this way. */
+export const SEND_FILE = '_zipties/fs/send_file';
+export const SEND_FILE_CHUNK = '_zipties/fs/send_file_chunk';
+const DEFAULT_CHUNK = 1024 * 1024;
+const MIME: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
+};
 
-export function clientCapabilitiesFor(access?: LocalAccess): ClientCapabilities {
-  if (!access?.roots.length) return { fs: {}, terminal: false };
+interface SendFileParams {
+  path?: string;
+  fileId?: string;
+  chunkSize?: number;
+  maxSize?: number | null;
+  upload?: { method?: string; path?: string; headers?: Record<string, string> };
+}
+
+export function clientCapabilitiesFor(access?: LocalAccess, forms = false): ClientCapabilities {
+  // A form question (`elicitation/create`) reaches only clients that declared it; the gateway refuses multi-field
+  // ones nobody can show, and converts a choice for everyone else.
+  const elicitation = forms ? { elicitation: { form: {} } } : {};
+  if (!access?.roots.length) return { fs: {}, terminal: false, ...elicitation };
+  const all = {
+    ...(access.files?.readBytes ? { 'zip-ties/fs': { sendFile: true } } : {}),
+    ...(access.host ? { 'zip-ties/host': access.host } : {}),
+  };
+  const meta = Object.keys(all).length ? all : undefined;
   return {
     fs: { readTextFile: !!access.files, writeTextFile: !!access.files && access.write !== false },
     terminal: !!access.spawner,
+    ...elicitation,
+    ...(meta ? { _meta: meta } : {}),
   };
 }
 
@@ -99,8 +132,10 @@ export function stripAnsi(text: string): string {
   return text
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b[@-Z\\-_]/g, '')
-    .replace(/\r\n/g, '\n');
+    .replace(/\x1b[@-Z\\-_=>78]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[^\n]*\r(?!\n|$)/g, '')
+    .replace(/(^|\n)\r+/g, '$1');
 }
 
 function envRecord(env: unknown): Record<string, string> | undefined {
@@ -148,6 +183,8 @@ class LiveTerminal {
     return { output: this.buffer, truncated: this.dropped, ...(this.exit ? { exitStatus: this.exit } : {}) };
   }
 
+  get finished(): boolean { return !!this.exit; }
+
   waitForExit(): Promise<ExitStatus> {
     if (this.exit) return Promise.resolve(this.exit);
     return new Promise((resolve) => this.waiters.push(resolve));
@@ -173,6 +210,11 @@ export class TerminalRegistry {
     const id = `term-${this.next++}`;
     const limit = outputByteLimit && outputByteLimit > 0 ? outputByteLimit : DEFAULT_OUTPUT_LIMIT;
     this.live.set(id, new LiveTerminal(this.spawner.spawn(spec), limit));
+    const finished = [...this.live].filter(([, t]) => t.finished);
+    for (const [old, term] of finished.slice(0, Math.max(0, finished.length - KEEP_FINISHED))) {
+      term.release();
+      this.live.delete(old);
+    }
     return id;
   }
 
@@ -214,6 +256,27 @@ export function registerLocalHandlers(peer: JsonRpcPeer, access: LocalAccess): L
       const abs = resolveWithin(access.roots, p?.path as string);
       await allow({ capability: 'read', path: abs }, `read of ${abs}`);
       return { content: sliceLines(await access.files!.read(abs), p?.line, p?.limit) };
+    });
+  }
+
+  if (caps.fs?.readTextFile && access.files?.readBytes) {
+    peer.handle(SEND_FILE, async (params) => {
+      const p = (params ?? {}) as SendFileParams;
+      const abs = resolveWithin(access.roots, p.path as string);
+      await allow({ capability: 'read', path: abs }, `read of ${abs}`);
+      const bytes = await access.files!.readBytes!(abs);
+      if (p.maxSize && bytes.byteLength > p.maxSize) throw new RpcError(DENIED, `${abs} is ${bytes.byteLength} bytes, over the ${p.maxSize} zip-ties takes`);
+      const put = p.upload?.path && access.upload ? await access.upload(p.upload.path, p.upload.headers ?? {}, bytes).catch(() => false) : false;
+      if (!put) {
+        const n = Math.max(1, p.chunkSize || DEFAULT_CHUNK);
+        for (let off = 0; off < bytes.byteLength; off += n) {
+          await peer.request(SEND_FILE_CHUNK, { fileId: p.fileId, offset: off, data: Buffer.from(bytes.subarray(off, off + n)).toString('base64') });
+        }
+      }
+      return {
+        size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'),
+        mimeType: MIME[path.extname(abs).toLowerCase()] ?? 'application/octet-stream', name: path.basename(abs),
+      };
     });
   }
 

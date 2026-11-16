@@ -4,6 +4,10 @@
 # One-line install:
 #   curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash
 #
+# A draft build (a merge request's, not on main yet), by branch or by commit:
+#   curl -sSL …/install.sh | bash -s -- --revision feature/zip-ties
+#   curl -sSL …/install.sh | bash -s -- --revision 869b9a9f
+#
 # Copyright The Patapsco AI Authors.
 # Licensed under the Apache License, Version 2.0
 
@@ -14,12 +18,14 @@
 : "${VERIFY_CHECKSUM:="true"}"
 : "${REG:="harbor.tools.basedweights.com"}"
 : "${REPO:="patapsco.ai-libs/patapsco-remote"}"
+: "${SNAPSHOT_REPO:="patapsco.ai-libs-snapshots/patapsco-remote"}"
 
 HAS_CURL="$(type "curl" &> /dev/null && echo true || echo false)"
 HAS_WGET="$(type "wget" &> /dev/null && echo true || echo false)"
 HAS_OPENSSL="$(type "openssl" &> /dev/null && echo true || echo false)"
 HAS_JQ="$(type "jq" &> /dev/null && echo true || echo false)"
 HAS_CODE="$(type "code" &> /dev/null && echo true || echo false)"
+HAS_SHA256SUM="$(type "sha256sum" &> /dev/null && echo true || echo false)"
 
 # verifySupported checks that required tools are present
 verifySupported() {
@@ -39,19 +45,41 @@ verifySupported() {
     exit 1
   fi
 
-  if [ "${VERIFY_CHECKSUM}" == "true" ] && [ "${HAS_OPENSSL}" != "true" ]; then
+  if [ "${VERIFY_CHECKSUM}" == "true" ] && [ "${HAS_OPENSSL}" != "true" ] && [ "${HAS_SHA256SUM}" != "true" ]; then
     echo "✖ In order to verify checksum, openssl must first be installed."
     echo "  Install openssl or set VERIFY_CHECKSUM=false in your environment."
     exit 1
   fi
 }
 
-# checkDesiredVersion sets TAG from DESIRED_VERSION or defaults to latest
+# revisionTag turns a commit (8+ hex characters) or a branch name into the snapshot lane's tag: the commit's first 8
+# characters, or the branch's slug (as GitLab makes CI_COMMIT_REF_SLUG) followed by -latest.
+revisionTag() {
+  local rev="$1"
+  if [[ "$rev" =~ ^[0-9a-fA-F]{8,40}$ ]]; then
+    echo "${rev:0:8}" | tr '[:upper:]' '[:lower:]'
+  elif [[ "$rev" =~ ^[0-9a-fA-F]{1,7}$ ]]; then
+    echo "✖ A commit needs at least 8 characters (snapshots are tagged with the first 8): $rev" >&2
+    return 1
+  else
+    local slug
+    slug=$(echo "$rev" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9]/-/g' -e 's/^-*//' -e 's/-*$//' | cut -c1-63)
+    echo "${slug}-latest"
+  fi
+}
+
+# checkDesiredVersion sets TAG (and REPO for a draft build) from DESIRED_REVISION, DESIRED_VERSION or latest
 checkDesiredVersion() {
-  if [ -z "${DESIRED_VERSION:-}" ]; then
+  if [ -n "${DESIRED_REVISION:-}" ]; then
+    SNAPSHOT="true"
+    TAG="$(revisionTag "$DESIRED_REVISION")"
+  elif [ -z "${DESIRED_VERSION:-}" ]; then
     TAG="latest"
   else
     TAG="$DESIRED_VERSION"
+  fi
+  if [ "${SNAPSHOT:-}" == "true" ]; then
+    REPO="$SNAPSHOT_REPO"
   fi
 }
 
@@ -89,6 +117,10 @@ fetch_latest_version() {
 
 # checkInstalledVersion checks if the extension is already installed and compares versions
 checkInstalledVersion() {
+  # every build calls itself the same version: a draft, or a release build named by more than X.Y.Z, is always installed
+  if [ "${SNAPSHOT:-}" == "true" ] || { [ "$TAG" != "latest" ] && ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }; then
+    return
+  fi
   local installed_ver
   installed_ver=$(code --list-extensions --show-versions 2>/dev/null \
     | grep -i "^${EXTENSION_ID}@" \
@@ -288,7 +320,36 @@ downloadVsix() {
     exit 1
   fi
 
+  BUILD_REVISION=$(jq -r '.annotations["org.opencontainers.image.revision"] // empty' "$MANIFEST_FILE")
+  verifyChecksum
+
   echo "✓ Downloaded $VSIX_NAME ($(du -h "$VSIX_FILE" | cut -f1))"
+}
+
+# verifyChecksum checks the .vsix against the .sha256 file published beside it (when the build has one)
+verifyChecksum() {
+  if [ "${VERIFY_CHECKSUM}" != "true" ]; then return; fi
+  local sum_digest expected actual
+  sum_digest=$(jq -r '.layers[] | select(.annotations["org.opencontainers.image.title"] // "" | test("\\.sha256$")) | .digest' "$MANIFEST_FILE" | head -1)
+  if [ -z "$sum_digest" ] || [ "$sum_digest" = "null" ]; then
+    echo "⚠ This build publishes no checksum; not verified"
+    return
+  fi
+  if [ "${HAS_CURL}" == "true" ]; then
+    expected=$(curl -fsSL -H "Authorization: Bearer $TOKEN" "https://$REG/v2/$REPO/blobs/$sum_digest" | awk '{print $1}')
+  else
+    expected=$(wget -qO- --header="Authorization: Bearer $TOKEN" "https://$REG/v2/$REPO/blobs/$sum_digest" | awk '{print $1}')
+  fi
+  if [ "${HAS_SHA256SUM}" == "true" ]; then
+    actual=$(sha256sum "$VSIX_FILE" | awk '{print $1}')
+  else
+    actual=$(openssl dgst -sha256 "$VSIX_FILE" | awk '{print $NF}')
+  fi
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    echo "✖ Checksum mismatch: expected ${expected:-nothing}, got $actual"
+    exit 1
+  fi
+  echo "✓ Checksum verified"
 }
 
 # installExtension installs the .vsix into VS Code
@@ -324,7 +385,7 @@ testInstall() {
     exit 1
   fi
 
-  echo "✓ $installed"
+  echo "✓ $installed${BUILD_REVISION:+ (build ${BUILD_REVISION:0:8})}"
 }
 
 # fail_trap is executed if an error occurs.
@@ -350,6 +411,8 @@ help() {
   echo "Accepted cli arguments are:"
   echo -e "\t[--help|-h ]                       ->> prints this help"
   echo -e "\t[--version|-v <desired_version>]   ->> when not defined it fetches the latest release tag"
+  echo -e "\t[--revision|-r <commit|branch>]    ->> a draft build: a merge request's commit (8+ characters) or its branch's latest"
+  echo -e "\t[--snapshot]                       ->> use the draft (snapshot) builds; --version then names a snapshot tag"
   echo -e "\t[--debug]                          ->> enable debug logging"
   echo -e "\t[--yes|-y]                         ->> non-interactively confirm prompts"
   echo -e "\t[--uninstall]                      ->> remove the extension from VS Code"
@@ -379,6 +442,18 @@ main() {
           echo -e "✖ Please provide the desired version. e.g. --version 0.1.0"
           exit 0
         fi
+        ;;
+      '--revision'|-r)
+        shift
+        if [[ $# -ne 0 ]]; then
+          export DESIRED_REVISION="${1}"
+        else
+          echo -e "✖ Please provide a commit or a branch. e.g. --revision feature/zip-ties"
+          exit 1
+        fi
+        ;;
+      '--snapshot')
+        SNAPSHOT="true"
         ;;
       '--debug')
         DEBUG="true"
@@ -425,7 +500,7 @@ cat <<'BANNER'
 BANNER
 
   echo "=> Extension: ${EXTENSION_ID}"
-  echo "=> Version: ${DESIRED_VERSION:-latest}"
+  echo "=> Version: ${DESIRED_REVISION:+draft build of }${DESIRED_REVISION:-${DESIRED_VERSION:-latest}}${SNAPSHOT:+ (snapshot builds)}"
   echo ""
 
   echo "=> Checking prerequisites..."

@@ -11,8 +11,8 @@ export interface ProbeOutcome {
   platform?: RemotePlatform;
 }
 
-export type TunnelKind = 'devpod' | 'workspace' | 'agent';
-export type TunnelClass = 'vscode-remote' | 'port-forward' | 'pty';
+export type TunnelKind = 'devpod' | 'workspace';
+export type TunnelClass = 'vscode-remote' | 'port-forward';
 export interface TunnelTarget {
   kind: TunnelKind;
   namespace: string;
@@ -50,28 +50,6 @@ export interface AgentWorkspace {
   token_id?: string;
   createdBy?: string;
   createdByDisplayName?: string;
-}
-
-export interface AgentDeployment {
-  name: string;
-  namespace: string;
-  id?: string;
-  phase?: string;
-  status?: string;
-  runtime?: string;
-  terminal_enabled?: boolean;
-  terminal_disabled_reason?: string;
-  gateway_url?: string;
-  workspace_name?: string;
-  workspace_namespace?: string;
-  session_id?: string;
-  session_name?: string;
-  createdBy?: string;
-  createdByDisplayName?: string;
-  acp?: {
-    protocol_version?: number;
-    transports?: string[];
-  };
 }
 
 export type {
@@ -390,59 +368,6 @@ export class WorkspaceListClient extends BaseApiClient {
     const data = (await resp.json()) as { workspaces: AgentWorkspace[] };
     info(`Listed ${(data.workspaces || []).length} agent workspaces`);
     return data.workspaces || [];
-  }
-}
-
-export class AgentDeploymentClient extends BaseApiClient {
-  constructor(
-    serverUrl: string,
-    credential: Credential,
-    private readonly namespace: string,
-    private readonly name: string,
-  ) {
-    super(serverUrl, credential);
-  }
-
-  protected tunnelTarget(): TunnelTarget {
-    return { kind: 'agent', namespace: this.namespace, name: this.name };
-  }
-
-  async mintTerminalOTP(): Promise<string> {
-    return this.mintOTP('pty');
-  }
-
-  terminalConnectUrl(otp: string, replayBytes?: number): string {
-    let url = `${this.connectUrl()}?t=${encodeURIComponent(otp)}`;
-    if (typeof replayBytes === 'number' && Number.isFinite(replayBytes) && replayBytes > 0) {
-      url += `&replay=${Math.floor(replayBytes)}`;
-    }
-    return url;
-  }
-
-}
-
-
-export class AgentDeploymentListClient extends BaseApiClient {
-  protected tunnelTarget(): TunnelTarget {
-    throw new Error('AgentDeploymentListClient does not mint OTPs');
-  }
-
-  async list(filter?: { workspaceNamespace?: string; workspaceName?: string }): Promise<AgentDeployment[]> {
-    let url = `${this.baseUrl}/api/v1/remote-dev/agents/deployments`;
-    if (filter?.workspaceName) {
-      const ws = filter.workspaceNamespace
-        ? `${filter.workspaceNamespace}/${filter.workspaceName}`
-        : filter.workspaceName;
-      url += `?workspace=${encodeURIComponent(ws)}`;
-    }
-    debug(`GET ${url}`);
-    const resp = await this.fetch(url, { headers: this.headers() });
-    if (!resp.ok) {
-      throw new Error(`Failed to list agent deployments: ${resp.status}`);
-    }
-    const data = (await resp.json()) as { deployments: AgentDeployment[] };
-    info(`Listed ${(data.deployments || []).length} agent deployments${filter?.workspaceName ? ` (workspace=${filter.workspaceName})` : ''}`);
-    return data.deployments || [];
   }
 }
 

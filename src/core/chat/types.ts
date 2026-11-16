@@ -9,8 +9,16 @@ export interface ToolCallView {
   error?: string;
   round?: number;
   at?: number;
+  /** Shared with thoughts: which came first at the same `at`. */
+  order?: number;
   kind?: string;
   locations?: Array<{ path: string; line?: number | null }>;
+}
+
+export interface ThoughtView {
+  text: string;
+  at: number;
+  order: number;
 }
 
 export interface TrailEntry {
@@ -44,6 +52,7 @@ export interface PanelMessage {
   content: string;
   attachments?: Attachment[];
   tool_calls?: ToolCallView[];
+  thoughts?: ThoughtView[];
   trails?: Record<string, TrailGroup>;
   _streaming?: boolean;
   error?: boolean;
@@ -51,4 +60,11 @@ export interface PanelMessage {
    *  truncation point, because a note can land mid-turn. */
   hostNotes?: Array<{ at: number; length: number }>;
   agentContentLength?: number;
+  /** A prompt a gateway delivered into the session (another agent, a channel, a schedule), not typed here. */
+  injected?: boolean;
+  /** The gateway's own plumbing in a delivered prompt (an editor attaching): a collapsed line, not a message. */
+  notice?: string;
+  /** Which window and person said it, when a conversation has several (zip-ties `_meta`). */
+  client?: { name?: string; workspace?: string | null };
+  from?: { id?: string; name?: string };
 }

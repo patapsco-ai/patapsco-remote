@@ -1,9 +1,9 @@
-import { makeReasoningWrapper } from '../chat/thinking.js';
-import type { ToolCallView, TrailEntry } from '../chat/types.js';
+import type { ThoughtView, ToolCallView, TrailEntry } from '../chat/types.js';
 import { blockText, type ContentBlock, type PlanEntry, type SessionUpdate, type ToolCall, type ToolCallContent, type ToolCallStatus } from './protocol.js';
 
 export interface AcpStreamHooks {
   onContentDelta?: (text: string) => void;
+  onThoughts?: (thoughts: ThoughtView[]) => void;
   onToolCalls?: (calls: ToolCallView[]) => void;
   onTrail?: (field: string, kind: string, entries: TrailEntry[], label?: string) => void;
 }
@@ -48,9 +48,18 @@ function toolArgs(call: ToolCall): string {
   try { return JSON.stringify(raw); } catch { return ''; }
 }
 
+const TURN_CONTENT = new Set(['agent_message_chunk', 'agent_thought_chunk', 'agent_message', 'agent_thought', 'tool_call',
+  'tool_call_update', 'tool_call_content_chunk', 'plan', 'plan_update']);
+
+/** Only these start a turn someone else began; a usage or mode update between turns must not leave the chat busy. */
+export function isTurnContent(update: SessionUpdate): boolean {
+  return TURN_CONTENT.has(update.sessionUpdate);
+}
+
 export class AcpTurnFolder {
   private readonly calls = new Map<string, ToolCallView & { seq: number }>();
-  private readonly wrapThought = makeReasoningWrapper();
+  private readonly thoughts: ThoughtView[] = [];
+  private thinking = false;
   private seq = 0;
   private round = 0;
   private contentLen = 0;
@@ -62,16 +71,12 @@ export class AcpTurnFolder {
   apply(update: SessionUpdate): void {
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
-        this.emit(this.wrapThought({ content: blockText((update as { content: ContentBlock }).content) }));
+      case 'agent_message':
+        this.emit(blockText((update as { content?: ContentBlock }).content));
         return;
       case 'agent_thought_chunk':
-        this.emit(this.wrapThought({ reasoning: blockText((update as { content: ContentBlock }).content) }));
-        return;
-      case 'agent_message':
-        this.emit(this.wrapThought({ content: blockText((update as { content?: ContentBlock }).content) }));
-        return;
       case 'agent_thought':
-        this.emit(this.wrapThought({ reasoning: blockText((update as { content?: ContentBlock }).content) }));
+        this.think(blockText((update as { content?: ContentBlock }).content));
         return;
       case 'tool_call':
         this.announce(update as unknown as ToolCall);
@@ -95,7 +100,7 @@ export class AcpTurnFolder {
   }
 
   flush(): void {
-    this.emit(this.wrapThought.flush());
+    this.thinking = false;
     for (const call of this.calls.values()) {
       if (call.status === 'running' || call.status === 'pending') call.status = 'done';
     }
@@ -104,13 +109,25 @@ export class AcpTurnFolder {
 
   private emit(text: string): void {
     if (!text) return;
+    this.thinking = false;
     this.hooks.onContentDelta?.(text);
     this.contentLen += text.length;
     if (this.callsThisRound) this.progressSinceCalls = true;
   }
 
+  private think(text: string): void {
+    if (!text) return;
+    const last = this.thoughts[this.thoughts.length - 1];
+    if (this.thinking && last) last.text += text;
+    else this.thoughts.push({ text, at: this.contentLen, order: this.seq++ });
+    this.thinking = true;
+    if (this.callsThisRound) this.progressSinceCalls = true;
+    this.hooks.onThoughts?.(this.thoughts.map((t) => ({ ...t })));
+  }
+
   private announce(call: ToolCall): void {
     if (!call.toolCallId) return;
+    if (!this.calls.has(call.toolCallId)) this.thinking = false;
     if (this.callsThisRound && this.progressSinceCalls) {
       this.round++;
       this.progressSinceCalls = false;
@@ -172,6 +189,7 @@ export class AcpTurnFolder {
 
   private plan(entries: PlanEntry[]): void {
     if (!entries.length) return;
+    this.thinking = false;
     this.hooks.onTrail?.('acp.plan', 'tool_trail', entries.map((e, i) => ({
       id: `plan:${i}`,
       name: `plan ${i + 1}`,
@@ -185,6 +203,6 @@ export class AcpTurnFolder {
   private snapshot(): ToolCallView[] {
     return [...this.calls.values()]
       .sort((a, b) => a.seq - b.seq)
-      .map(({ seq, ...view }) => { void seq; return { ...view }; });
+      .map(({ seq, ...view }) => ({ ...view, order: seq }));
   }
 }

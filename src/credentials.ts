@@ -3,6 +3,7 @@ import { coreLogger } from './vscode/adapters/coreLogger.js';
 import {
   CredentialStore,
   CREDENTIALS_KEY,
+  normalizeZtPath,
   parseCredentialLine,
   parseCredentials,
   toHost,
@@ -68,12 +69,22 @@ export async function setServerCaCertPath(serverUrlOrHost: string, caCertPath: s
   return getStore().setCaCertPath(serverUrlOrHost, caCertPath);
 }
 
+export async function setServerZtPath(serverUrlOrHost: string, ztPath: string): Promise<boolean> {
+  if (ztPath.trim() && normalizeZtPath(ztPath) === undefined) return false;
+  await getStore().setZtPath(serverUrlOrHost, ztPath);
+  return true;
+}
+
 export async function updateCredential(index: number, cred: Credential): Promise<void> {
   return getStore().update(index, cred);
 }
 
 export async function deleteCredential(index: number): Promise<void> {
   return getStore().delete(index);
+}
+
+export async function forgetAgent(serverHost: string): Promise<boolean> {
+  return getStore().forgetAgent(serverHost);
 }
 
 export async function importCredentials(lines: string): Promise<number> {

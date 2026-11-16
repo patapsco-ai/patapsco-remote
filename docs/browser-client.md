@@ -19,8 +19,8 @@ Not a reimplementation — the same files:
 - The chat app is `assets/chat/chat.js`, unmodified, the extension's webview.
 - The config panel is rendered by `src/settingsHtml.ts`, the extension's
   template.
-- The ACP client, session sync, transcript storage and rendering are the same
-  `src/core/**` and `src/agentDriver.ts` the extension calls.
+- The ACP client, the zip-ties controller, the chat rendering and the settings
+  panel are the same `src/core/**` and `src/zipties/**` the extension calls.
 
 The only new code is host glue: `src/web/`.
 
@@ -45,14 +45,11 @@ conversation.
 | --- | --- | --- |
 | Settings | VS Code user settings | `<config-root>/web-settings.json` |
 | Credentials | OS keychain via `SecretStorage` | `<config-root>/credentials.json`, mode 0600 |
-| Transcripts | `$XDG_DATA_HOME/patapsco-ai/sessions` | the same directory, or `--data-root` |
+| Transcripts | the zip-ties gateway | the zip-ties gateway |
 
 `<config-root>` is `$XDG_CONFIG_HOME/patapsco-ai` (`--config-root` overrides).
-Transcripts are shared by default, so a conversation started in the extension
-continues in the browser and back. The XDG data default is not always writable —
-a devcontainer whose `~/.local/share` belongs to root, for instance — and a
-chat that cannot persist says so in its status banner rather than losing every
-reload silently.
+Neither host keeps a transcript: the gateway holds the conversation, so one
+started in the extension continues in the browser and back.
 
 Both hosts sit behind the same `CredentialStore` over a two-method
 `SecretBackend`, so every rule about dedup, per-host TLS inheritance and
@@ -133,5 +130,5 @@ agent offers, and `session/load` replays what it actually holds.
 - **Resolve remote authorities.** Dev-pod and workspace connection is
   extension-only; the relay is the agent surfaces plus config.
 
-Agent terminals *do* work — the pty bridge is held by the relay process and
-relayed to xterm in the browser, exactly as the extension does it.
+The relay chats through zip-ties exactly as the extension does; the server's
+agents, chats and grants are the same. It has no terminal of its own.

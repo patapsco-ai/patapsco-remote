@@ -1,3 +1,4 @@
+import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { isAgentOwnWorkspace } from '../../core/authority.js';
 import type { LocalAccess } from '../../core/acp/localAccess.js';
@@ -29,6 +30,20 @@ export function localRoots(): string[] {
   return workspaceRoots().map((r) => r.path);
 }
 
+let remoteHostname: string | undefined;
+let askedHostname = false;
+
+function hostInfo(roots: WorkspaceRoot[]): { remote: string; hostname?: string } {
+  const remote = vscode.env.remoteName ?? 'local';
+  if (remote === 'local') return { remote, hostname: os.hostname() };
+  if (!askedHostname && roots[0]) {
+    askedHostname = true;
+    void Promise.resolve(vscode.workspace.fs.readFile(roots[0].uri.with({ path: '/etc/hostname' })))
+      .then((b) => { remoteHostname = new TextDecoder().decode(b).trim() || undefined; }, () => undefined);
+  }
+  return { remote, ...(remoteHostname ? { hostname: remoteHostname } : {}) };
+}
+
 export interface AgentIdentity {
   sessionId?: string | null;
   workspaceName?: string | null;
@@ -43,7 +58,9 @@ export interface AgentIdentity {
 export function servesLocalAccess(agent: AgentIdentity): boolean {
   if (editorAccessMode() === 'off') return false;
   if (isAgentOwnWorkspace(vscode.env.remoteAuthority, agent)) return false;
-  return workspaceRoots().length > 0;
+  const roots = workspaceRoots();
+  hostInfo(roots);
+  return roots.length > 0;
 }
 
 export function buildLocalAccess(
@@ -67,5 +84,6 @@ export function buildLocalAccess(
     files: workspaceFiles(roots),
     write: mode === 'full',
     spawner: mode === 'full' ? shellSpawner(agentLabel, roots) : undefined,
+    host: hostInfo(roots),
   };
 }

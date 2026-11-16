@@ -1,18 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { AcpTurnFolder, toolResultText } from './sessionStream.js';
-import type { ToolCallView, TrailEntry } from '../chat/types.js';
+import { AcpTurnFolder, isTurnContent, toolResultText } from './sessionStream.js';
+import type { ThoughtView, ToolCallView, TrailEntry } from '../chat/types.js';
 import type { SessionUpdate } from './protocol.js';
 
 interface Captured {
   text: string;
+  thoughts: ThoughtView[];
   calls: ToolCallView[];
   trails: Array<{ field: string; entries: TrailEntry[]; label?: string }>;
 }
 
 function fold(...updates: SessionUpdate[]): Captured {
-  const cap: Captured = { text: '', calls: [], trails: [] };
+  const cap: Captured = { text: '', thoughts: [], calls: [], trails: [] };
   const f = new AcpTurnFolder({
     onContentDelta: (t) => { cap.text += t; },
+    onThoughts: (t) => { cap.thoughts = t; },
     onToolCalls: (c) => { cap.calls = c; },
     onTrail: (field, _kind, entries, label) => cap.trails.push({ field, entries, label }),
   });
@@ -29,12 +31,14 @@ describe('AcpTurnFolder content', () => {
     expect(fold(say('Hel'), say('lo')).text).toBe('Hello');
   });
 
-  it('wraps thoughts in think tags and closes on the first message', () => {
-    expect(fold(think('planning'), say('done')).text).toBe('<think>planning</think>done');
+  it('keeps thoughts out of the text, each where it came', () => {
+    const cap = fold(think('plan'), think('ning'), say('done'), think('again'));
+    expect(cap.text).toBe('done');
+    expect(cap.thoughts).toEqual([{ text: 'planning', at: 0, order: 0 }, { text: 'again', at: 4, order: 1 }]);
   });
 
-  it('closes a thought the agent never finished', () => {
-    expect(fold(think('mid-thought')).text).toBe('<think>mid-thought</think>');
+  it('leaves a literal think tag in the agent\'s words alone', () => {
+    expect(fold(say('use <think> here')).text).toBe('use <think> here');
   });
 
   it('ignores updates that are not transcript content', () => {
@@ -49,6 +53,16 @@ describe('AcpTurnFolder content', () => {
 });
 
 describe('AcpTurnFolder tool calls', () => {
+  it('orders thoughts and calls at one offset as they came: a thought between two calls stays between them', () => {
+    const call = (id: string): SessionUpdate => ({ sessionUpdate: 'tool_call', toolCallId: id, title: id } as SessionUpdate);
+    const cap = fold(say('Looking.'), call('a'), think('first'), call('b'), think('second'), call('c'), think('third'), say('Done.'));
+    expect(cap.text).toBe('Looking.Done.');
+    const seq = [...cap.calls.map((c) => ({ at: c.at, order: c.order, what: c.id })), ...cap.thoughts.map((t) => ({ at: t.at, order: t.order, what: t.text }))]
+      .sort((x, y) => (x.at ?? 0) - (y.at ?? 0) || (x.order ?? 0) - (y.order ?? 0)).map((x) => x.what);
+    expect(seq).toEqual(['a', 'first', 'b', 'second', 'c', 'third']);
+    expect(new Set([...cap.calls.map((c) => c.at), ...cap.thoughts.map((t) => t.at)])).toEqual(new Set([8]));
+  });
+
   it('announces a call with its id, title and raw input', () => {
     const cap = fold(say('Reading. '), {
       sessionUpdate: 'tool_call', toolCallId: 't1', title: 'read_file',
@@ -56,7 +70,7 @@ describe('AcpTurnFolder tool calls', () => {
     });
     expect(cap.calls).toEqual([{
       id: 't1', name: 'read_file', arguments: '{"path":"a.txt"}',
-      status: 'done', round: 0, at: 9, kind: 'read',
+      status: 'done', round: 0, at: 9, order: 0, kind: 'read',
     }]);
   });
 
@@ -211,7 +225,8 @@ describe('ACP v2 session updates', () => {
       u({ sessionUpdate: 'agent_thought', content: { type: 'text', text: 'hmm' } }),
       u({ sessionUpdate: 'agent_message', content: { type: 'text', text: 'done' } }),
     );
-    expect(cap.text).toBe('<think>hmm</think>done');
+    expect(cap.text).toBe('done');
+    expect(cap.thoughts.map((t) => t.text)).toEqual(['hmm']);
   });
 
   it('ignores update kinds it does not know', () => {
@@ -234,6 +249,16 @@ describe('tool call arguments', () => {
     for (const raw of [undefined, null, {}]) {
       const cap = fold(u({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 't', rawInput: raw }));
       expect(cap.calls[0].arguments).toBe('');
+    }
+  });
+});
+
+describe('isTurnContent', () => {
+  it('starts a turn only for what a turn says', () => {
+    expect(isTurnContent({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } } as never)).toBe(true);
+    expect(isTurnContent({ sessionUpdate: 'tool_call_update', toolCallId: 'a' } as never)).toBe(true);
+    for (const kind of ['usage_update', 'session_info_update', 'current_mode_update', 'available_commands_update']) {
+      expect(isTurnContent({ sessionUpdate: kind } as never)).toBe(false);
     }
   });
 });

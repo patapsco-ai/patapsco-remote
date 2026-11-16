@@ -85,11 +85,12 @@ function agent(opts: {
 }
 
 const collect = () => {
-  const cap = { text: '', calls: [] as unknown[], notices: [] as string[], stop: '' };
+  const cap = { text: '', thoughts: [] as Array<{ text: string }>, calls: [] as unknown[], notices: [] as string[], stop: '' };
   return {
     cap,
     hooks: {
       onContentDelta: (t: string) => { cap.text += t; },
+      onThoughts: (t: Array<{ text: string }>) => { cap.thoughts = t; },
       onToolCalls: (c: unknown[]) => { cap.calls = c; },
       onNotice: (t: string) => { cap.notices.push(t); },
       onStopReason: (r: string) => { cap.stop = r; },
@@ -98,6 +99,35 @@ const collect = () => {
 };
 
 describe('AcpClient handshake', () => {
+  it('declares form questions only when it can show one, and answers with the question id', async () => {
+    const plain = agent({});
+    await new AcpClient({ transport: plain.transport }).initialize();
+    expect(plain.outbound[0]).toMatchObject({ params: { clientCapabilities: { fs: {}, terminal: false } } });
+    expect((plain.outbound[0].params as { clientCapabilities: Record<string, unknown> }).clientCapabilities.elicitation).toBeUndefined();
+
+    const forms = agent({});
+    const asked: Array<{ message: string; id: unknown }> = [];
+    const a = new AcpClient({
+      transport: forms.transport,
+      onElicitation: async (req, id) => { asked.push({ message: req.message, id }); return { action: 'accept', content: { color: 'red' } }; },
+    });
+    await a.initialize();
+    expect(forms.outbound[0]).toMatchObject({ params: { clientCapabilities: { elicitation: { form: {} } } } });
+    forms.ask(7, 'elicitation/create', { sessionId: 's1', message: 'red or blue?', requestedSchema: { properties: { color: { type: 'string', enum: ['red', 'blue'] } } } });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toEqual([{ message: 'red or blue?', id: 7 }]);
+    expect(forms.outbound.find((m) => m.id === 7)).toMatchObject({ result: { action: 'accept', content: { color: 'red' } } });
+  });
+
+  it('cancels a form question when no surface can show it', async () => {
+    const g = agent({});
+    const a = new AcpClient({ transport: g.transport });
+    await a.initialize();
+    g.ask(8, 'elicitation/create', { message: 'which one?' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(g.outbound.find((m) => m.id === 8)).toMatchObject({ result: { action: 'cancel' } });
+  });
+
   it('advertises the highest version it speaks, in both capability spellings', async () => {
     const a = agent({});
     await new AcpClient({ transport: a.transport }).initialize();
@@ -107,7 +137,7 @@ describe('AcpClient handshake', () => {
         protocolVersion: 2,
         clientCapabilities: { fs: {}, terminal: false },
         capabilities: { fs: {}, terminal: false },
-        info: { name: 'patapsco-remote' },
+        info: { name: 'vscode' },
       },
     });
   });
@@ -117,8 +147,8 @@ describe('AcpClient handshake', () => {
     await new AcpClient({ transport: a.transport }).initialize();
     expect(a.outbound[0]).toMatchObject({
       params: {
-        clientInfo: { name: 'patapsco-remote' },
-        info: { name: 'patapsco-remote' },
+        clientInfo: { name: 'vscode' },
+        info: { name: 'vscode' },
       },
     });
   });
@@ -197,7 +227,8 @@ describe('AcpClient prompt', () => {
     await c.initialize();
     const { cap, hooks } = collect();
     expect(await c.prompt('go', undefined, hooks)).toBe('end_turn');
-    expect(cap.text).toBe('<think>hmm</think>answer');
+    expect(cap.text).toBe('answer');
+    expect(cap.thoughts.map((t) => t.text)).toEqual(['hmm']);
     expect(cap.stop).toBe('end_turn');
     expect(a.outbound.map((m) => m.method)).toEqual(['initialize', 'session/new', 'session/prompt']);
   });
@@ -694,5 +725,66 @@ describe('initialize diagnostics', () => {
     });
     await c.initialize();
     expect(lines[0]).toContain('authMethods=none');
+  });
+});
+
+describe('AcpClient gateway extras', () => {
+  const delegation = (): RequestPermissionRequest => ({
+    sessionId: 's1',
+    toolCall: { toolCallId: 'editor-w1', title: 'Let developer (w1) use your editor: fix tests', rawInput: { delegate: 'editor', worker: 'w1', tools: ['read_text_file'] } },
+    options: [
+      { optionId: 'allow', name: 'Allow until it finishes', kind: 'allow_once' },
+      { optionId: 'reject', name: "Don't allow", kind: 'reject_once' },
+    ],
+  });
+
+  async function delegate(policy: PermissionPolicy, onPermissionRequest?: () => Promise<string | null>) {
+    const a = agent({});
+    const notices: string[] = [];
+    const c = new AcpClient({ transport: a.transport, permissionPolicy: policy, onPermissionRequest, onNotice: (t) => notices.push(t) });
+    await c.initialize();
+    a.ask('zt-north-1' as never, 'session/request_permission', delegation());
+    await vi.waitFor(() => expect(a.outbound.some((m) => m.id === 'zt-north-1')).toBe(true));
+    return { reply: a.outbound.find((m) => m.id === 'zt-north-1'), notices };
+  }
+
+  it('asks the user about an editor delegation even under allow_once', async () => {
+    const ask = vi.fn(async () => 'allow');
+    const { reply } = await delegate('allow_once', ask);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(reply).toMatchObject({ result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+  });
+
+  it('asks about an editor delegation under deny too, and cancels when declined', async () => {
+    const { reply } = await delegate('deny', async () => null);
+    expect(reply).toMatchObject({ result: { outcome: { outcome: 'cancelled' } } });
+  });
+
+  it('declines a delegation when nothing can ask, and says so outside a prompt', async () => {
+    const { reply, notices } = await delegate('allow_once');
+    expect(reply).toMatchObject({ result: { outcome: { outcome: 'cancelled' } } });
+    expect(notices[0]).toMatch(/cannot ask/);
+  });
+
+  it('routes gateway notifications to their handlers', async () => {
+    const a = agent({});
+    const seen: unknown[] = [];
+    const c = new AcpClient({ transport: a.transport, notifications: { '_zipties/session': (p) => seen.push(p) } });
+    await c.initialize();
+    a.ask(undefined as never, '_zipties/session', { sessionId: 'ses_1', resumed: false });
+    expect(seen).toEqual([{ sessionId: 'ses_1', resumed: false }]);
+  });
+
+  it('feeds updates outside a prompt to the idle sink, and adopts a gateway-opened session', async () => {
+    const a = agent({});
+    const c = new AcpClient({ transport: a.transport });
+    const idle: unknown[] = [];
+    a.push({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'nobody listening' } });
+    c.adoptSession('s1', { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } });
+    c.setIdleSink({ apply: (u) => idle.push(u) });
+    a.push({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } });
+    expect(c.activeSession).toBe('s1');
+    expect(c.agentCapabilities?.promptCapabilities?.image).toBe(true);
+    expect(idle).toEqual([{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } }]);
   });
 });

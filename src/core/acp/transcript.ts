@@ -46,6 +46,7 @@ export class AcpTranscriptCollector {
     this.assistant = msg;
     this.folder = new AcpTurnFolder({
       onContentDelta: (t) => { msg.content += t; },
+      onThoughts: (thoughts) => { msg.thoughts = thoughts; },
       onToolCalls: (calls: ToolCallView[]) => { msg.tool_calls = calls; },
       onTrail: (field, kind, entries: TrailEntry[], label) => {
         const trails = msg.trails ??= {};

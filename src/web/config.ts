@@ -11,11 +11,6 @@ import { debug, info, warn } from '../log.js';
 export interface WebSettings {
   defaultNamespace: string;
   defaultImage: string;
-  terminalScrollback: number;
-  terminalReplayKiB: number;
-  chatAcpUrl: string;
-  chatAcpTransport: 'auto' | 'websocket' | 'http';
-  chatAcpProtocolVersion: 'auto' | '1';
   chatAcpCwd: string;
   chatAcpPermissionPolicy: 'allow_once' | 'ask' | 'deny';
 }
@@ -23,11 +18,6 @@ export interface WebSettings {
 const DEFAULTS: WebSettings = {
   defaultNamespace: '',
   defaultImage: '',
-  terminalScrollback: 1000,
-  terminalReplayKiB: 32,
-  chatAcpUrl: '',
-  chatAcpTransport: 'auto',
-  chatAcpProtocolVersion: 'auto',
   chatAcpCwd: '/workspace',
   chatAcpPermissionPolicy: 'allow_once',
 };
@@ -35,11 +25,6 @@ const DEFAULTS: WebSettings = {
 const SETTING_KEYS: Record<string, keyof WebSettings> = {
   defaultNamespace: 'defaultNamespace',
   defaultImage: 'defaultImage',
-  terminalScrollback: 'terminalScrollback',
-  terminalReplayKiB: 'terminalReplayKiB',
-  'chat.acpUrl': 'chatAcpUrl',
-  'chat.acpTransport': 'chatAcpTransport',
-  'chat.acpProtocolVersion': 'chatAcpProtocolVersion',
   'chat.acpCwd': 'chatAcpCwd',
   'chat.acpPermissionPolicy': 'chatAcpPermissionPolicy',
 };
@@ -134,14 +119,13 @@ export interface WebContext {
   settings: FileSettings;
   credentials: CredentialStore;
   credentialsPath: string;
-  dataRoot?: string;
 }
 
-export async function createWebContext(root = configRoot(), dataRoot?: string): Promise<WebContext> {
+export async function createWebContext(root = configRoot()): Promise<WebContext> {
   const backend = new FileSecretBackend(root);
   const credentials = new CredentialStore(backend, { debug, info, warn, error: (m) => warn(m) });
   await seedFromCredentialsFile(credentials, root);
-  return { settings: new FileSettings(root), credentials, credentialsPath: backend.path, dataRoot };
+  return { settings: new FileSettings(root), credentials, credentialsPath: backend.path };
 }
 
 export type { Credential };

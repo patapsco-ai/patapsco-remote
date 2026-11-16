@@ -49,6 +49,7 @@ export function getSettingsHtml(
       color: var(--vscode-foreground);
       opacity: 0.85;
     }
+    input[type="text"], input[type="password"], select, textarea { box-sizing: border-box; }
     input[type="text"], input[type="password"], select {
       width: 100%;
       padding: 4px 8px;
@@ -215,12 +216,37 @@ export function getSettingsHtml(
       opacity: 0.6;
       font-size: 12px;
     }
+    .signin { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3)); }
+    .signin > label { display: block; margin-bottom: 4px; }
+    .signin-scope { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 4px; font-size: 12px; }
+    .signin .hint { font-size: 11px; opacity: .7; }
+    .trust-prompt { margin: 8px 0; padding: 8px; border-radius: 4px; border: 1px solid var(--vscode-inputValidation-warningBorder, #b89500); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+    .trust-prompt .fp { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; word-break: break-all; }
   </style>
 ${extraHead}
 </head>
 <body>
   <div class="section">
     <h3>Servers</h3>
+    <div class="signin">
+      <label for="signinUrl">Sign in with a URL</label>
+      <div class="field-row">
+        <input type="text" id="signinUrl" placeholder="https://platform.example.com or a zip-ties address">
+        <button class="btn-primary" id="signinBtn">Sign in</button>
+        <button class="btn-secondary hidden" id="signinCancel">Cancel</button>
+      </div>
+      <div class="signin-scope">
+        <label><input type="radio" name="signinScope" value="all" checked> All my agents, now and later</label>
+        <label><input type="radio" name="signinScope" value="agents"> Choose agents in the browser</label>
+      </div>
+      <div id="signinPaste" class="field-row hidden">
+        <input type="text" id="signinCode" placeholder="Or paste the code the browser page shows">
+        <button class="btn-secondary" id="signinCodeBtn">Use code</button>
+      </div>
+      <div id="signinTrust" class="trust-prompt hidden"></div>
+      <div class="hint">Your browser opens to approve it. Through the platform a sign-in reaches all your agents. A certificate this computer does not trust is shown to you first.</div>
+      <div id="signinStatus" class="status-msg hidden"></div>
+    </div>
     <div id="serverList"></div>
     <div id="credForm" class="cred-form hidden">
       <div class="field">
@@ -229,8 +255,12 @@ ${extraHead}
       </div>
       <div class="field">
         <label for="credServer">Server URL</label>
-        <input type="text" id="credServer" placeholder="https://platform.example.com">
+        <div class="field-row">
+          <input type="text" id="credServer" placeholder="https://platform.example.com">
+          <button class="btn-secondary" id="credLogin">Login</button>
+        </div>
       </div>
+      <div id="loginStatus" class="status-msg hidden"></div>
       <div class="field">
         <label for="credId">User / Key ID</label>
         <input type="text" id="credId" placeholder="user-id">
@@ -264,28 +294,16 @@ ${extraHead}
     </div>
   </div>
 
-  <div class="section">
-    <h3>Defaults</h3>
-    <div class="field">
-      <label for="defaultNamespace">Namespace</label>
-      <input type="text" id="defaultNamespace" placeholder="default">
-    </div>
-    <div class="field">
-      <label for="defaultImage">Image</label>
-      <input type="text" id="defaultImage" placeholder="(server default)">
-    </div>
-  </div>
-
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
 
-    const defaultNsEl = document.getElementById('defaultNamespace');
-    const defaultImageEl = document.getElementById('defaultImage');
     const serverListEl = document.getElementById('serverList');
     const credFormEl = document.getElementById('credForm');
     const credServerEl = document.getElementById('credServer');
     const credIdEl = document.getElementById('credId');
     const credTokenEl = document.getElementById('credToken');
+    const credLoginEl = document.getElementById('credLogin');
+    const loginStatusEl = document.getElementById('loginStatus');
     const credPasteSingleEl = document.getElementById('credPasteSingle');
 
     let servers = []; // [{ host, credentials: [{ id, token, index }] }]
@@ -319,16 +337,6 @@ ${extraHead}
     function debounce(fn, ms) {
       let timer;
       return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
-    }
-
-    const settingFields = [
-      { el: defaultNsEl, key: 'defaultNamespace' },
-      { el: defaultImageEl, key: 'defaultImage' },
-    ];
-    for (const { el, key } of settingFields) {
-      el.addEventListener('input', debounce(() => {
-        vscode.postMessage({ type: 'updateSetting', key, value: el.value });
-      }, 400));
     }
 
     function renderServers() {
@@ -368,7 +376,8 @@ ${extraHead}
               '<input type="checkbox" class="insecure-cb" data-host="' + esc(server.host) + '"' +
                 (server.insecure ? ' checked' : '') + '>' +
               '<span>Trust self-signed certificate (skip verification)</span>' +
-            '</label>';
+            '</label>' +
+            '<button class="btn-sm btn-secondary trust-cert-btn" data-url="' + esc(serverUrl) + '">Trust its certificate…</button>';
           tls.querySelector('.ca-path').title =
             'PEM file, or a directory of .pem/.crt files, added to the trust store ' +
             'for ' + server.host + '. Certificate verification stays on.';
@@ -378,6 +387,19 @@ ${extraHead}
             'interception for this host, and overrides the CA certificate above.';
           group.appendChild(tls);
         }
+
+        const zt = document.createElement('div');
+        zt.className = 'tls-block';
+        zt.innerHTML =
+          '<label class="tls-row">' +
+            '<span class="tls-label">zip-ties path</span>' +
+            '<input type="text" class="zt-path" data-host="' + esc(server.host) + '"' +
+              ' placeholder="/zip-ties (or discovered)"' +
+              ' value="' + esc(server.ztPath || '') + '">' +
+          '</label>';
+        zt.querySelector('.zt-path').title =
+          'Where zip-ties starts on this server, when discovery cannot find it (a path prefix, or off).';
+        group.appendChild(zt);
 
         const statusDiv = document.createElement('div');
         statusDiv.className = 'hidden';
@@ -402,6 +424,9 @@ ${extraHead}
         serverListEl.appendChild(group);
       });
 
+      serverListEl.querySelectorAll('.trust-cert-btn').forEach(btn => {
+        btn.addEventListener('click', () => vscode.postMessage({ type: 'inspectCertificate', serverUrl: btn.getAttribute('data-url') }));
+      });
       serverListEl.querySelectorAll('.test-server-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           const url = btn.getAttribute('data-url');
@@ -424,6 +449,13 @@ ${extraHead}
             insecure: cb.checked,
           });
         });
+      });
+      serverListEl.querySelectorAll('.zt-path').forEach(input => {
+        const send = () => {
+          vscode.postMessage({ type: 'setServerZtPath', host: input.getAttribute('data-host'), ztPath: input.value });
+        };
+        input.addEventListener('blur', send);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
       });
       serverListEl.querySelectorAll('.ca-path').forEach(input => {
         const send = () => {
@@ -515,6 +547,65 @@ ${extraHead}
       }, 0);
     });
 
+    const signinUrlEl = document.getElementById('signinUrl');
+    const signinBtnEl = document.getElementById('signinBtn');
+    const signinStatusEl = document.getElementById('signinStatus');
+    signinBtnEl.addEventListener('click', () => {
+      const serverUrl = signinUrlEl.value.trim();
+      if (!serverUrl) {
+        signinUrlEl.classList.add('invalid');
+        return;
+      }
+      signinUrlEl.classList.remove('invalid');
+      const picked = document.querySelector('input[name="signinScope"]:checked');
+      signinBtnEl.disabled = true;
+      signinBtnEl.textContent = 'Waiting for the browser…';
+      waitingForBrowser(true);
+      signinStatusEl.className = 'status-msg hidden';
+      vscode.postMessage({ type: 'login', serverUrl, scope: picked ? picked.value : 'all' });
+    });
+    signinUrlEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') signinBtnEl.click(); });
+    const signinCancelEl = document.getElementById('signinCancel');
+    signinCancelEl.addEventListener('click', () => vscode.postMessage({ type: 'cancelLogin' }));
+    const signinPasteEl = document.getElementById('signinPaste');
+    const signinCodeEl = document.getElementById('signinCode');
+    function waitingForBrowser(on) {
+      signinCancelEl.classList.toggle('hidden', !on);
+      signinPasteEl.classList.toggle('hidden', !on);
+      if (!on) signinCodeEl.value = '';
+    }
+    document.getElementById('signinCodeBtn').addEventListener('click', () => {
+      const code = signinCodeEl.value.trim();
+      if (code) vscode.postMessage({ type: 'signinCode', code });
+    });
+    signinCodeEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('signinCodeBtn').click(); });
+    const signinTrustEl = document.getElementById('signinTrust');
+    function showTrust(view, label, onTrust) {
+      signinTrustEl.innerHTML =
+        '<div><b>' + esc(view.host) + '</b>: this computer does not trust its certificate' + (view.reason ? ' (' + esc(view.reason) + ')' : '') + '.</div>' +
+        '<div>Issued to ' + esc(view.subject || '(no name)') + ' by ' + esc(view.issuer || '(unknown)') + ', valid until ' + esc(view.validTo) + '.</div>' +
+        '<div class="fp">SHA-256 ' + esc(view.fingerprint) + '</div>' +
+        '<div class="hint">Trust it only if this is the certificate you expect (ask whoever runs the server for the fingerprint). Verification stays on: a different certificate later is refused.</div>' +
+        '<div class="field-row"><button class="btn-primary" id="trustYes"></button><button class="btn-secondary" id="trustNo">Cancel</button></div>';
+      document.getElementById('trustYes').textContent = label;
+      document.getElementById('trustYes').addEventListener('click', () => { signinTrustEl.classList.add('hidden'); onTrust(); });
+      document.getElementById('trustNo').addEventListener('click', () => signinTrustEl.classList.add('hidden'));
+      signinTrustEl.classList.remove('hidden');
+    }
+
+    credLoginEl.addEventListener('click', () => {
+      const serverUrl = credServerEl.value.trim();
+      if (!serverUrl) {
+        credServerEl.classList.add('invalid');
+        return;
+      }
+      credServerEl.classList.remove('invalid');
+      credLoginEl.disabled = true;
+      credLoginEl.textContent = 'Waiting for the browser…';
+      loginStatusEl.className = 'status-msg hidden';
+      vscode.postMessage({ type: 'login', serverUrl });
+    });
+
     document.getElementById('addCredBtn').addEventListener('click', () => startEdit(-1));
     document.getElementById('importCredBtn').addEventListener('click', showImportForm);
     document.getElementById('credCancel').addEventListener('click', hideForm);
@@ -593,8 +684,6 @@ ${extraHead}
       const msg = event.data;
       switch (msg.type) {
         case 'state':
-          defaultNsEl.value = msg.settings.defaultNamespace || '';
-          defaultImageEl.value = msg.settings.defaultImage || '';
           servers = msg.servers || [];
           renderServers();
           break;
@@ -610,6 +699,47 @@ ${extraHead}
             el.textContent = 'No new credentials found (duplicates or invalid lines)';
           }
           el.classList.remove('hidden');
+          break;
+        }
+        case 'loginUrl':
+          window.open(msg.url, '_blank', 'noopener');
+          break;
+        case 'loginResult': {
+          credLoginEl.disabled = false;
+          credLoginEl.textContent = 'Login';
+          signinBtnEl.disabled = false;
+          signinBtnEl.textContent = 'Sign in';
+          waitingForBrowser(false);
+          if (msg.untrusted) {
+            signinStatusEl.className = 'status-msg hidden';
+            showTrust(msg.untrusted, 'Trust it and sign in', () => {
+              signinBtnEl.disabled = true;
+              signinBtnEl.textContent = 'Waiting for the browser…';
+              waitingForBrowser(true);
+              vscode.postMessage({ type: 'login', serverUrl: msg.serverUrl, scope: msg.scope || 'all', trust: true });
+            });
+            break;
+          }
+          signinStatusEl.className = 'status-msg ' + (msg.success ? 'status-success' : 'status-error');
+          signinStatusEl.textContent = msg.message || (msg.success ? 'Connected' : 'Sign-in failed');
+          if (msg.success) signinUrlEl.value = '';
+          loginStatusEl.className = 'status-msg ' + (msg.success ? 'status-success' : 'status-error');
+          loginStatusEl.textContent = msg.message || (msg.success ? 'Connected' : 'Sign-in failed');
+          if (msg.success) setTimeout(hideForm, 1200);
+          break;
+        }
+        case 'certificate': {
+          if (msg.view.trusted) {
+            signinStatusEl.className = 'status-msg status-success';
+            signinStatusEl.textContent = msg.view.host + ': this computer already trusts its certificate.';
+            break;
+          }
+          showTrust(msg.view, 'Trust it', () => vscode.postMessage({ type: 'trustServerCertificate', serverUrl: msg.serverUrl }));
+          break;
+        }
+        case 'trustResult': {
+          signinStatusEl.className = 'status-msg ' + (msg.success ? 'status-success' : 'status-error');
+          signinStatusEl.textContent = msg.message;
           break;
         }
         case 'testResult': {

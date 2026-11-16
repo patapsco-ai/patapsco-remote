@@ -4,6 +4,7 @@ import type { ConsentGate, ConsentRequest, LocalCapability } from '../../core/ac
 
 const ALWAYS_KEY = 'patapscoRemote.localAccess.always';
 const BYPASS_KEY = 'patapscoRemote.localAccess.bypass';
+const DETACHED_KEY = 'patapscoRemote.localAccess.detached';
 const PROPOSED_SCHEME = 'patapsco-acp-proposed';
 
 type Grants = Record<string, Partial<Record<LocalCapability, boolean>>>;
@@ -12,10 +13,11 @@ const forThisSession = new Set<string>();
 const proposed = new Map<string, string>();
 let providerRegistered = false;
 let store: vscode.Memento | undefined;
-let announce: (() => void) | undefined;
+const announcers = new Set<() => void>();
 
-export function onBypassChanged(cb: () => void): void {
-  announce = cb;
+export function onBypassChanged(cb: () => void): () => void {
+  announcers.add(cb);
+  return () => announcers.delete(cb);
 }
 
 export function initLocalConsent(memento: vscode.Memento): void {
@@ -52,7 +54,16 @@ export async function setBypass(scope: BypassScope, id: string, on: boolean): Pr
   if (on) next[bypassSlot(scope, id)] = true;
   else delete next[bypassSlot(scope, id)];
   await store?.update(BYPASS_KEY, next);
-  announce?.();
+  for (const cb of announcers) cb();
+}
+
+export function isWorkspaceShared(agentKey: string): boolean {
+  return !(store?.get<string[]>(DETACHED_KEY, []) ?? []).includes(agentKey);
+}
+
+export async function setWorkspaceShared(agentKey: string, shared: boolean): Promise<void> {
+  const rest = (store?.get<string[]>(DETACHED_KEY, []) ?? []).filter((k) => k !== agentKey);
+  await store?.update(DETACHED_KEY, shared ? rest : [...rest, agentKey]);
 }
 
 function registerProposedProvider(): void {
@@ -136,7 +147,7 @@ export class WorkspaceConsent implements ConsentGate {
           detail: `${req.capability === 'execute' ? `Working directory: ${req.cwd}\n\n` : ''}`
             + 'This agent runs on a remote pod. Only what it asks to do on this machine is gated here — '
             + 'its own pod-side tools run unprompted.\n\n'
-            + '"Bypass permissions" stops asking for this chat entirely, and turns the title-bar switch red.',
+            + '"Bypass permissions" stops asking in this chat. Change it in the chat\'s Ask list.',
         },
         ...items,
       );

@@ -7,24 +7,27 @@ import {
   DevPodItem,
   ChildPodItem,
   AgentWorkspaceItem,
-  AgentDeploymentItem,
+  ZtAgentItem,
+  ZtChatItem,
+  ZtCollabItem,
+  ZtGroupItem,
   type TreeNode,
 } from './tree.js';
+import { openGroupPanel } from './zipties/groupPanel.js';
+import { sessionTitle } from './zipties/api.js';
 import { getServerUrls, initCredentialStore, findCredential, findCredentialByHost } from './credentials.js';
 import { DevPodClient, WorkspaceClient } from './api.js';
 import { SettingsViewProvider } from './settingsView.js';
 import { info, warn, debug } from './log.js';
 import { initLog } from './vscode/adapters/outputChannelLog.js';
-import { setAcpSessionMemory } from './agentDriver.js';
-import { fileAcpSessionMemory } from './node/acpSessionMemory.js';
 import { initLocalConsent, onBypassChanged, resetAgentPermissions } from './vscode/adapters/localConsent.js';
 import { applyResolverPlan, resolverPlan, showDiagnostics } from './proposedApi.js';
-import { AgentChatViewProvider, notifyChatState, openAgentChatTab, openChatForAgent, refreshAgents, routeTerminal } from './chatPanel.js';
+import { AgentChatViewProvider, newZtChat, rememberChatsIn, notifyChatState, openAgentChatTab, openZtAgentTerminal, openZtArtifacts, openZtChat, openZtTerminal, openZtThread, refreshAgents } from './chatPanel.js';
+import { ProjectsTreeProvider, projectDocumentProvider } from './zipties/projects.js';
 
 let statusBarItem: vscode.StatusBarItem;
 
 export function activate(context: vscode.ExtensionContext): void {
-  setAcpSessionMemory(fileAcpSessionMemory(context.globalStorageUri.fsPath));
   initLocalConsent(context.workspaceState);
   onBypassChanged(notifyChatState);
   const logChannel = initLog();
@@ -53,9 +56,17 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   const treeProvider = new PatapscoRemoteTreeProvider();
+  context.subscriptions.push(treeProvider);
   void registerTreeViewWhenReady(context, treeProvider);
 
-  const settingsProvider = new SettingsViewProvider(context.extensionUri, treeProvider);
+  const projectsProvider = new ProjectsTreeProvider();
+  context.subscriptions.push(projectsProvider, projectDocumentProvider());
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('patapscoRemote.projects', projectsProvider),
+    vscode.commands.registerCommand('patapscoRemote.projects.refresh', () => projectsProvider.refresh()),
+  );
+
+  const settingsProvider = new SettingsViewProvider(context.extensionUri, treeProvider, vscode.Uri.joinPath(context.globalStorageUri, 'certs').fsPath);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(
       SettingsViewProvider.viewType,
@@ -131,15 +142,6 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow });
       return;
     }
-    if (item instanceof AgentDeploymentItem) {
-      if (!item.terminalEnabled) {
-        const reason = item.terminalDisabledReason || 'this agent runtime has no interactive terminal';
-        void vscode.window.showWarningMessage(`Terminal disabled: ${reason}`);
-        return;
-      }
-      await routeTerminal(item.serverUrl, item.serverHost, item.namespace, item.deploymentName);
-      return;
-    }
   };
 
   context.subscriptions.push(
@@ -147,46 +149,6 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push(
     vscode.commands.registerCommand('patapscoRemote.connectNewWindow', (item?: TreeNode) => connectImpl(item, true))
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('patapscoRemote.chatWithAgent', (item?: AgentDeploymentItem) => {
-      if (!(item instanceof AgentDeploymentItem)) return;
-      if (!item.chatEnabled) {
-        void vscode.window.showWarningMessage(`${item.deploymentName} has no chat gateway — open its terminal instead.`);
-        return;
-      }
-      openChatForAgent(context.extensionUri, item.serverUrl, item.serverHost, item.agent);
-    })
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand('patapscoRemote.openAgentTerminal', async (item?: AgentDeploymentItem) => {
-      if (item instanceof AgentDeploymentItem) {
-        if (!item.terminalEnabled) {
-          const reason = item.terminalDisabledReason || 'this agent runtime has no interactive terminal';
-          void vscode.window.showWarningMessage(`Terminal disabled: ${reason}`);
-          return;
-        }
-        await routeTerminal(item.serverUrl, item.serverHost, item.namespace, item.deploymentName);
-        return;
-      }
-      const agents = treeProvider.getAllAgents().filter(a => (a.agent.phase || '').toLowerCase() === 'running');
-      if (agents.length === 0) {
-        void vscode.window.showWarningMessage('No running agent deployments found.');
-        return;
-      }
-      const picked = await vscode.window.showQuickPick(
-        agents.map(a => ({
-          label: a.agent.name,
-          description: `${a.agent.namespace} @ ${a.serverHost} - ${a.agent.phase}`,
-          ...a,
-        })),
-        { placeHolder: 'Select an agent deployment to open a terminal' }
-      );
-      if (!picked) return;
-      await routeTerminal(picked.serverUrl, picked.serverHost, picked.agent.namespace, picked.agent.name);
-    })
   );
 
   context.subscriptions.push(
@@ -227,6 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
+  rememberChatsIn(context.globalState);
   const chatProvider = new AgentChatViewProvider(context.extensionUri);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(AgentChatViewProvider.dockViewType, chatProvider, {
@@ -246,46 +209,41 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'patapscoRemote.connectAgentWorkspace',
-      async (coords?: { sessionId: string; name: string; serverHost: string; serverUrl: string; newWindow?: boolean }) => {
-        if (!coords || !coords.sessionId || !coords.name || !coords.serverHost) {
-          void vscode.window.showWarningMessage('This agent is not attached to a connectable workspace.');
-          return;
-        }
-        let forceNewWindow = !!coords.newWindow;
-        if (!forceNewWindow) {
-          const here = 'Connect in This Window';
-          const fresh = 'Open in New Window';
-          const choice = await vscode.window.showWarningMessage(
-            `Connect to workspace “${coords.name}” in this window?`,
-            {
-              modal: true,
-              detail: 'This replaces the current session in this window. Any unsaved work here may be lost.',
-            },
-            here,
-            fresh,
-          );
-          if (choice !== here && choice !== fresh) return; // dismissed / Cancel
-          if (choice === fresh) forceNewWindow = true;
-        }
-        const authority = workspaceAuthority(coords.sessionId, coords.name, coords.serverHost);
-        info(`Connecting to agent workspace ${coords.sessionId}:${coords.name} on ${coords.serverHost} (newWindow=${forceNewWindow})`);
-        const folder = await pickRemoteFolder(
-          coords.serverUrl,
-          coords.serverHost,
-          (cred) => new WorkspaceClient(coords.serverUrl, cred, coords.sessionId, coords.name),
-        );
-        const uri = vscode.Uri.parse(`vscode-remote://patapsco-remote+${authority}${folder}`);
-        await vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow });
-      },
-    )
+    vscode.commands.registerCommand('patapscoRemote.zt.openThread', (item?: ZtAgentItem) => {
+      if (item instanceof ZtAgentItem) return openZtThread(item.serverUrl, item.serverHost, item.agent);
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.newChat', (item?: ZtAgentItem) => {
+      if (item instanceof ZtAgentItem) return newZtChat(item.serverUrl, item.serverHost, item.agent);
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.openChat', (item?: ZtChatItem) => {
+      if (!(item instanceof ZtChatItem)) return;
+      const dep = item.agent ?? { id: item.chat.target?.deployment_id || '', name: item.chat.target?.agent || 'agent', entry_id: '', status: 'gone' };
+      return openZtChat(item.serverUrl, item.serverHost, dep, item.chat.id);
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.openGroup', (item?: ZtGroupItem | ZtCollabItem) => {
+      if (item instanceof ZtGroupItem) {
+        const g = item.group;
+        return g.parent_id
+          ? openGroupPanel(context.extensionUri, item.serverUrl, item.serverHost, g.parent_id, undefined, g.id)
+          : openGroupPanel(context.extensionUri, item.serverUrl, item.serverHost, g.id, g.name);
+      }
+      if (item instanceof ZtCollabItem && item.roomId) return openGroupPanel(context.extensionUri, item.serverUrl, item.serverHost, item.roomId, item.collab.name || undefined);
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.artifacts', (item?: ZtChatItem) => {
+      if (item instanceof ZtChatItem) return openZtArtifacts(context.extensionUri, item.serverUrl, item.serverHost, item.chat.id, sessionTitle(item.chat));
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.terminal', (item?: ZtChatItem) => {
+      if (item instanceof ZtChatItem) return openZtTerminal(item.serverUrl, item.serverHost, item.chat.id, item.agent?.name || item.chat.target?.agent || 'agent');
+    }),
+    vscode.commands.registerCommand('patapscoRemote.zt.agentTerminal', (item?: ZtAgentItem) => {
+      if (item instanceof ZtAgentItem) return openZtAgentTerminal(item.serverUrl, item.serverHost, item.agent);
+    }),
   );
 
   const pollSeconds = vscode.workspace.getConfiguration('patapscoRemote').get<number>('statusPollSeconds', 10);
   if (pollSeconds && pollSeconds > 0) {
     const timer = setInterval(() => {
-      treeProvider.refresh();
+      void treeProvider.poll();
       void refreshAgents();
     }, pollSeconds * 1000);
     context.subscriptions.push({ dispose: () => clearInterval(timer) });
@@ -368,21 +326,9 @@ async function promptAndConnect(treeProvider: PatapscoRemoteTreeProvider, forceN
       },
     });
   }
-  for (const { agent, serverUrl, serverHost } of treeProvider.getAllAgents()) {
-    if ((agent.phase || '').toLowerCase() !== 'running') continue;
-    if (agent.terminal_enabled === false) continue;
-    items.push({
-      label: `$(hubot) ${agent.name}`,
-      description: `Agent (terminal) · ${agent.namespace} @ ${serverHost}`,
-      pick: async () => {
-        void forceNewWindow; // terminals are window-local
-        await routeTerminal(serverUrl, serverHost, agent.namespace, agent.name);
-      },
-    });
-  }
 
   if (items.length === 0) {
-    vscode.window.showWarningMessage('No running dev pods, agent workspaces, or agent deployments found.');
+    vscode.window.showWarningMessage('No running dev pods or agent workspaces found.');
     return;
   }
   const picked = await vscode.window.showQuickPick(items, {

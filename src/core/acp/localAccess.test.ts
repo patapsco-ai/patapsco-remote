@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { JsonRpcPeer, type JsonRpcTransport } from './jsonRpc.js';
 import {
   clientCapabilitiesFor,
   registerLocalHandlers,
   resolveWithin,
+  SEND_FILE,
+  SEND_FILE_CHUNK,
   sliceLines,
   stripAnsi,
   type ExitStatus,
@@ -98,6 +101,12 @@ describe('clientCapabilitiesFor', () => {
   it('advertises nothing when there is no access at all', () => {
     expect(clientCapabilitiesFor(undefined)).toEqual({ fs: {}, terminal: false });
   });
+
+  it('offers form questions only when the host can show one', () => {
+    expect(clientCapabilitiesFor(undefined, true)).toEqual({ fs: {}, terminal: false, elicitation: { form: {} } });
+    expect(clientCapabilitiesFor({ roots: ['/w'], gate: allow, files: memoryFiles() }, true))
+      .toMatchObject({ elicitation: { form: {} } });
+  });
 });
 
 describe('resolveWithin', () => {
@@ -170,6 +179,52 @@ describe('fs handlers', () => {
     expect((await call('fs/write_text_file', { path: 'src/main.rs', content: 'x' })).error?.message)
       .toBe('developer denied write to /w/src/main.rs');
     expect(files.disk['/w/src/main.rs']).toBeUndefined();
+  });
+
+  it('sends a file zip-ties asks for: by PUT when the API takes it, else in chunks on the connection', async () => {
+    const bytes = new Uint8Array(2500).map((_, i) => i % 251);
+    const gate = { ask: vi.fn().mockResolvedValue(true) };
+    const uploads: Array<[string, Record<string, string>, number]> = [];
+    let takes = true;
+    const access: LocalAccess = {
+      roots: ['/w'], gate, files: { ...memoryFiles(), readBytes: () => Promise.resolve(bytes) },
+      upload: (p, h, b) => { uploads.push([p, h, b.byteLength]); return Promise.resolve(takes); },
+    };
+    expect(clientCapabilitiesFor(access)._meta).toEqual({ 'zip-ties/fs': { sendFile: true } });
+    const chunks: Array<{ fileId: string; offset: number; data: string }> = [];
+    const replies = new Map<string, (f: Frame) => void>();
+    let deliver: (payload: string) => void = () => {};
+    const peer = new JsonRpcPeer({
+      send: (payload) => {
+        const m = JSON.parse(payload) as Frame & { id: string | number; method?: string; params?: { fileId: string; offset: number; data: string } };
+        if (m.method === SEND_FILE_CHUNK) {
+          chunks.push(m.params!);
+          deliver(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { received: 0 } }));
+        } else replies.get(String(m.id))?.(m);
+      },
+      onMessage: (cb) => { deliver = cb; }, onClose: () => {}, close: () => {},
+    });
+    registerLocalHandlers(peer, access);
+    const ask = (id: string, params: unknown): Promise<Frame> => new Promise((resolve) => {
+      replies.set(id, resolve);
+      deliver(JSON.stringify({ jsonrpc: '2.0', id, method: SEND_FILE, params }));
+    });
+    const params = { path: 'scene.blend', fileId: 'file_1', chunkSize: 1000, maxSize: 10_000,
+      upload: { method: 'PUT', path: '/api/v1/files/file_1', headers: { 'X-Zt-File-Token': 't' } } };
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const answer = { size: 2500, sha256, mimeType: 'application/octet-stream', name: 'scene.blend' };
+
+    expect((await ask('a', params)).result).toEqual(answer);
+    expect(uploads).toEqual([['/api/v1/files/file_1', { 'X-Zt-File-Token': 't' }, 2500]]);
+    expect(chunks).toEqual([]);
+    expect(gate.ask).toHaveBeenCalledWith({ capability: 'read', path: '/w/scene.blend' });
+
+    takes = false;
+    expect((await ask('b', params)).result).toEqual(answer);
+    expect(chunks.map((c) => [c.fileId, c.offset, Buffer.from(c.data, 'base64').byteLength])).toEqual([['file_1', 0, 1000], ['file_1', 1000, 1000], ['file_1', 2000, 500]]);
+
+    expect((await ask('c', { ...params, maxSize: 100 })).error?.message).toMatch(/over the 100/);
+    expect((await ask('d', { ...params, path: '/etc/shadow' })).error?.message).toMatch(/outside/);
   });
 
   it('does not serve write when write is off', async () => {
@@ -307,5 +362,15 @@ describe('stripAnsi', () => {
 
   it('keeps text that merely contains a bracket', () => {
     expect(stripAnsi('arr[0] = x')).toBe('arr[0] = x');
+  });
+});
+
+describe('stripAnsi, pager and progress output', () => {
+  it("drops less's keypad modes around paged output", () => {
+    expect(stripAnsi('\x1b=\rcommit abc\n\r\x1b>')).toBe('commit abc\n');
+  });
+
+  it('keeps only the last state of a carriage-return progress line', () => {
+    expect(stripAnsi('10%\r50%\r100%\ndone\n')).toBe('100%\ndone\n');
   });
 });

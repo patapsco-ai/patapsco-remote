@@ -11,7 +11,10 @@ import {
   offered,
   type AcpVersion,
   type AvailableCommand,
+  type ClientInfo,
   type ContentBlock,
+  type ElicitationRequest,
+  type ElicitationResponse,
   type InitializeResponse,
   type NewSessionResponse,
   type PermissionOption,
@@ -35,21 +38,47 @@ export class AcpVersionMismatchError extends Error {
   }
 }
 
+export interface ContextUsage {
+  used: number;
+  size: number;
+  cost?: { amount?: number; currency?: string };
+}
+
 export interface AcpClientOptions {
   transport: JsonRpcTransport;
   maxProtocolVersion?: AcpVersion;
   log?: Logger;
   cwd?: string;
   permissionPolicy?: PermissionPolicy;
-  onPermissionRequest?: (req: RequestPermissionRequest) => Promise<string | null>;
+  /** `requestId` is the gateway's own id for this question (it lets another window's answer close this one). */
+  onPermissionRequest?: (req: RequestPermissionRequest, requestId?: unknown) => Promise<string | null>;
+  /** ACP form elicitation. Without one every question is declined. */
+  onElicitation?: (req: ElicitationRequest, requestId?: unknown) => Promise<ElicitationResponse>;
   cancelGraceMs?: number;
   localAccess?: LocalAccess;
   onAvailableCommands?: (sessionId: string, commands: AvailableCommand[]) => void;
+  /** One id per editor window, so a gateway lets the window's reconnect replace its old connection at once. */
+  windowId?: string;
+  /** ACP `usage_update`: how full the context window is. */
+  onUsage?: (usage: ContextUsage) => void;
+  /** Non-ACP notifications from a gateway in the path (`_zipties/*`), by method. */
+  notifications?: Record<string, (params: unknown) => void>;
+  onOrphanResponse?: (msg: Record<string, unknown>) => void;
+  /** Where notices land when no prompt of ours is in flight. */
+  onNotice?: (text: string) => void;
+}
+
+/** A gateway asking, on a sub-agent's behalf, to use this editor (zip-ties 16). Always a human decision. */
+export function isEditorDelegation(req: RequestPermissionRequest | undefined): boolean {
+  const raw = req?.toolCall?.rawInput;
+  return !!raw && typeof raw === 'object' && (raw as { delegate?: unknown }).delegate === 'editor';
 }
 
 const CANCEL_GRACE_MS = 10_000;
 const MAX_SESSION_PAGES = 100;
-const CLIENT_INFO = { name: 'patapsco-remote', version: '0.1.0' };
+// The gateway maps a name containing "code"/"vscode" to "VS Code" (zip-ties 45 §4); `title` stays ours.
+export const CLIENT_INFO: ClientInfo = { name: 'vscode', title: 'Patapsco Remote', version: '0.2.0' };
+const CLIENT_META = { 'zip-ties/client': CLIENT_INFO };
 
 export interface AcpPromptHooks extends AcpStreamHooks {
   onStopReason?: (reason: StopReason) => void;
@@ -61,7 +90,8 @@ export class AcpClient {
   private readonly log?: Logger;
   private readonly cwd: string;
   private readonly policy: PermissionPolicy;
-  private readonly askPermission?: (req: RequestPermissionRequest) => Promise<string | null>;
+  private readonly askPermission?: (req: RequestPermissionRequest, requestId?: unknown) => Promise<string | null>;
+  private readonly askElicitation?: (req: ElicitationRequest, requestId?: unknown) => Promise<ElicitationResponse>;
   private init?: InitializeResponse;
   private readonly maxVersion: AcpVersion;
   private readonly cancelGraceMs: number;
@@ -69,10 +99,14 @@ export class AcpClient {
   private sessionId?: string;
   private folder?: AcpTurnFolder;
   private sink?: { apply(update: SessionNotification['update']): void };
+  private idle?: { apply(update: SessionNotification['update']): void };
   private hooks?: AcpPromptHooks;
+  private readonly idleNotice?: (text: string) => void;
   private readonly clientCaps: ReturnType<typeof clientCapabilitiesFor>;
   private readonly local?: LocalHandlers;
   private readonly onCommands?: (sessionId: string, commands: AvailableCommand[]) => void;
+  private readonly onUsage?: (usage: ContextUsage) => void;
+  private readonly meta: Record<string, unknown>;
 
   constructor(opts: AcpClientOptions) {
     this.log = opts.log;
@@ -81,8 +115,14 @@ export class AcpClient {
     this.maxVersion = opts.maxProtocolVersion ?? MAX_PROTOCOL_VERSION;
     this.cancelGraceMs = opts.cancelGraceMs ?? CANCEL_GRACE_MS;
     this.askPermission = opts.onPermissionRequest;
+    this.askElicitation = opts.onElicitation;
     this.onCommands = opts.onAvailableCommands;
+    this.onUsage = opts.onUsage;
+    this.meta = opts.windowId ? { ...CLIENT_META, 'zip-ties/window': opts.windowId } : CLIENT_META;
+    this.idleNotice = opts.onNotice;
     this.peer = new JsonRpcPeer(opts.transport, (m) => this.log?.debug(`acp: ${m}`));
+    for (const [method, handler] of Object.entries(opts.notifications ?? {})) this.peer.notify(method, handler);
+    if (opts.onOrphanResponse) this.peer.onOrphanResponse(opts.onOrphanResponse);
 
     this.peer.notify(M.update, (params) => {
       const note = params as SessionNotification;
@@ -95,12 +135,18 @@ export class AcpClient {
         return;
       }
       if (this.sessionId && note.sessionId && note.sessionId !== this.sessionId) return;
-      this.sink?.apply(note.update);
+      if (note.update.sessionUpdate === 'usage_update') {
+        const u = note.update as Partial<ContextUsage>;
+        if (typeof u.size === 'number' && u.size > 0) this.onUsage?.({ used: Number(u.used) || 0, size: u.size, cost: u.cost });
+        return;
+      }
+      (this.sink ?? this.idle)?.apply(note.update);
     });
 
-    this.peer.handle(M.requestPermission, (params) => this.decide(params as RequestPermissionRequest));
+    this.peer.handle(M.requestPermission, (params, id) => this.decide(params as RequestPermissionRequest, id));
+    this.peer.handle(M.elicitationCreate, (params, id) => this.elicit(params as ElicitationRequest, id));
 
-    this.clientCaps = clientCapabilitiesFor(opts.localAccess);
+    this.clientCaps = clientCapabilitiesFor(opts.localAccess, !!opts.onElicitation);
     if (opts.localAccess && servesAnything(opts.localAccess)) {
       this.local = registerLocalHandlers(this.peer, opts.localAccess);
     }
@@ -125,6 +171,7 @@ export class AcpClient {
       capabilities: this.clientCaps,
       clientInfo: CLIENT_INFO,
       info: CLIENT_INFO,
+      _meta: this.meta,
     });
     if (typeof res?.protocolVersion !== 'number') {
       throw new Error('ACP initialize returned no protocolVersion');
@@ -169,6 +216,29 @@ export class AcpClient {
   /** Points later prompts at an already-open agent session. */
   useSession(sessionId: string | undefined): void {
     this.sessionId = sessionId;
+  }
+
+  /** A session a gateway already opened and initialized for us: no handshake of our own. */
+  adoptSession(sessionId: string, init?: Partial<InitializeResponse>): void {
+    this.sessionId = sessionId;
+    if (init && !this.init) {
+      this.init = { protocolVersion: init.protocolVersion ?? 1, ...init };
+      this.version = (init.protocolVersion ?? 1) >= 2 ? 2 : 1;
+    }
+  }
+
+  /** Receives updates that arrive outside a prompt of ours (a turn another party started). */
+  setIdleSink(sink: { apply(update: SessionNotification['update']): void } | undefined): void {
+    this.idle = sink;
+  }
+
+  /** Answers a request replayed from before this connection existed. */
+  respond(id: unknown, result: unknown): void {
+    this.peer.respond(id, result);
+  }
+
+  async decideReplayed(req: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    return this.decide(req);
   }
 
   /** `null` when the agent does not serve `session/list`, so callers can tell
@@ -218,7 +288,12 @@ export class AcpClient {
   }
 
   async newSession(): Promise<string> {
-    const res = await this.peer.request<NewSessionResponse>(M.newSession, { cwd: this.cwd, mcpServers: [] });
+    const res = await this.peer.request<NewSessionResponse>(M.newSession, {
+      cwd: this.cwd,
+      mcpServers: [],
+      clientInfo: CLIENT_INFO,
+      _meta: CLIENT_META,
+    });
     if (!res?.sessionId) throw new Error('session/new returned no sessionId');
     this.sessionId = res.sessionId;
     return res.sessionId;
@@ -234,7 +309,13 @@ export class AcpClient {
     this.sink = this.folder;
     this.hooks = hooks;
     try {
-      await this.peer.request(method, { sessionId, cwd: this.cwd, mcpServers: [] });
+      await this.peer.request(method, {
+        sessionId,
+        cwd: this.cwd,
+        mcpServers: [],
+        clientInfo: CLIENT_INFO,
+        _meta: CLIENT_META,
+      });
       this.folder.flush();
     } finally {
       this.folder = undefined;
@@ -303,8 +384,18 @@ export class AcpClient {
     this.peer.close();
   }
 
-  private async decide(req: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  private async decide(req: RequestPermissionRequest, requestId?: unknown): Promise<RequestPermissionResponse> {
     const label = req?.toolCall?.title || req?.toolCall?.toolCallId || 'a tool call';
+    if (isEditorDelegation(req)) {
+      if (!this.askPermission) {
+        this.notice(`Declined "${label}" — this surface cannot ask you.`);
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      const chosen = await this.askPermission(req, requestId);
+      this.notice(chosen ? `You allowed: ${label}` : `You declined: ${label}`);
+      if (!chosen) return { outcome: { outcome: 'cancelled' } };
+      return { outcome: { outcome: 'selected', optionId: chosen } };
+    }
     if (this.policy === 'deny') {
       this.notice(`Denied permission for ${label} (permission policy is "deny").`);
       return { outcome: { outcome: 'cancelled' } };
@@ -314,7 +405,7 @@ export class AcpClient {
         this.notice(`Denied permission for ${label} — no permission prompt is available on this surface.`);
         return { outcome: { outcome: 'cancelled' } };
       }
-      const chosen = await this.askPermission(req);
+      const chosen = await this.askPermission(req, requestId);
       if (!chosen) return { outcome: { outcome: 'cancelled' } };
       return { outcome: { outcome: 'selected', optionId: chosen } };
     }
@@ -328,9 +419,18 @@ export class AcpClient {
     return { outcome: { outcome: 'selected', optionId: option.optionId } };
   }
 
+  private async elicit(req: ElicitationRequest, requestId?: unknown): Promise<ElicitationResponse> {
+    if (!this.askElicitation) {
+      this.notice(`Declined a question — this surface cannot ask you: ${req?.message || ''}`.trim());
+      return { action: 'cancel' };
+    }
+    return this.askElicitation(req, requestId);
+  }
+
   private notice(text: string): void {
-    this.hooks?.onNotice?.(text);
-    this.hooks?.onTrail?.('acp.permission', 'tool_trail', [{
+    if (!this.hooks) { this.idleNotice?.(text); return; }
+    this.hooks.onNotice?.(text);
+    this.hooks.onTrail?.('acp.permission', 'tool_trail', [{
       id: `perm:${text.slice(0, 40)}`,
       name: 'permission',
       args: text,

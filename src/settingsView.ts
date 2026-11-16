@@ -1,3 +1,4 @@
+import { isRunningRemotely } from './proposedApi.js';
 import * as vscode from 'vscode';
 import {
   getAllCredentials,
@@ -8,8 +9,12 @@ import {
   findCredential,
   setServerInsecure,
   setServerCaCertPath,
+  setServerZtPath,
 } from './credentials.js';
 import { DevPodListClient } from './api.js';
+import { reachZipTies } from './zipties/resolve.js';
+import { signIn, normalizeServerUrl } from './zipties/login.js';
+import { inspectForTrust, trustFor } from './zipties/trust.js';
 import { describeError } from './http.js';
 import type { PatapscoRemoteTreeProvider } from './tree.js';
 import { getSettingsHtml } from './settingsHtml.js';
@@ -22,6 +27,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly treeProvider: PatapscoRemoteTreeProvider,
+    private readonly certDir: string,
   ) {}
 
   resolveWebviewView(
@@ -140,9 +146,37 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           this.treeProvider.refresh();
           break;
 
+        case 'setServerZtPath':
+          if (!(await setServerZtPath(msg.host, String(msg.ztPath ?? '')))) {
+            void vscode.window.showWarningMessage(`"${msg.ztPath}" is not a zip-ties path: give one starting with /, or off.`);
+          }
+          await this.sendState();
+          this.treeProvider.refresh();
+          break;
+
         case 'testServer':
           info(`Testing connection to ${msg.serverUrl}`);
           await this.testServer(msg.serverUrl);
+          break;
+
+        case 'login':
+          await this.login(msg.serverUrl, msg.scope === 'agents' ? 'agents' : msg.scope === 'all' ? 'all' : undefined, msg.trust === true);
+          break;
+
+        case 'inspectCertificate':
+          await this.inspect(msg.serverUrl);
+          break;
+
+        case 'trustServerCertificate':
+          await this.trustServer(msg.serverUrl);
+          break;
+
+        case 'cancelLogin':
+          this.signingIn?.abort();
+          break;
+
+        case 'signinCode':
+          if (typeof msg.code === 'string') this.pasteCode?.(msg.code);
           break;
       }
     });
@@ -162,30 +196,32 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     const config = vscode.workspace.getConfiguration('patapscoRemote');
     const credentials = await getAllCredentials();
 
-    // Group credentials by server. `insecure` is stored per credential but is a
-    // property of the host, so it ORs across the group.
-    const serverMap = new Map<string, { scheme: string; insecure: boolean; caCertPath: string; creds: { id: string; token: string; index: number }[] }>();
+    // `insecure` and the CA are stored per credential but are properties of the host, so they OR across the group.
+    const serverMap = new Map<string, { scheme: string; insecure: boolean; caCertPath: string; ztPath: string; creds: { id: string; token: string; index: number }[] }>();
     credentials.forEach((c, i) => {
       const existing = serverMap.get(c.server);
       if (existing) {
         existing.creds.push({ id: c.id, token: c.token, index: i });
         existing.insecure = existing.insecure || c.insecure === true;
         existing.caCertPath = existing.caCertPath || c.caCertPath || '';
+        existing.ztPath = existing.ztPath || c.ztPath || '';
       } else {
         serverMap.set(c.server, {
           scheme: c.scheme,
           insecure: c.insecure === true,
           caCertPath: c.caCertPath || '',
+          ztPath: c.ztPath || '',
           creds: [{ id: c.id, token: c.token, index: i }],
         });
       }
     });
 
-    const servers = Array.from(serverMap.entries()).map(([host, { scheme, insecure, caCertPath, creds }]) => ({
+    const servers = Array.from(serverMap.entries()).map(([host, { scheme, insecure, caCertPath, ztPath, creds }]) => ({
       host,
       scheme,
       insecure,
       caCertPath,
+      ztPath,
       credentials: creds,
     }));
 
@@ -197,6 +233,77 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       },
       servers,
     });
+  }
+
+  private signingIn?: AbortController;
+  private pasteCode?: (code: string) => void;
+
+  private async inspect(serverUrl: string): Promise<void> {
+    try {
+      const seen = await inspectForTrust(serverUrl);
+      this.view?.webview.postMessage({ type: 'certificate', serverUrl, view: seen });
+    } catch (err) {
+      this.view?.webview.postMessage({ type: 'trustResult', success: false, message: describeError(err) });
+    }
+  }
+
+  private async trustServer(serverUrl: string): Promise<void> {
+    try {
+      const { caCertPath } = await trustFor(serverUrl, undefined, true, this.certDir);
+      await setServerCaCertPath(new URL(serverUrl).host, caCertPath ?? '');
+      await this.sendState();
+      this.treeProvider.refresh();
+      this.view?.webview.postMessage({ type: 'trustResult', success: true, message: `Trusting ${new URL(serverUrl).host}'s certificate${caCertPath ? '' : ' (this machine already did)'}` });
+    } catch (err) {
+      this.view?.webview.postMessage({ type: 'trustResult', success: false, message: describeError(err) });
+    }
+  }
+
+  private async login(serverUrl: string, scope?: 'all' | 'agents', trust?: boolean): Promise<void> {
+    this.signingIn?.abort();
+    const signingIn = new AbortController();
+    this.signingIn = signingIn;
+    const pasted = new Promise<string>((resolve) => { this.pasteCode = resolve; });
+    const target = normalizeServerUrl(serverUrl);
+    if (!target) {
+      this.view?.webview.postMessage({ type: 'loginResult', success: false, message: 'Enter a server URL' });
+      return;
+    }
+    try {
+      const existing = await findCredential(target);
+      const trusted = await trustFor(target, existing, trust === true, this.certDir);
+      if (trusted.untrusted) {
+        this.view?.webview.postMessage({ type: 'loginResult', success: false, untrusted: trusted.untrusted, serverUrl: target, scope });
+        return;
+      }
+      const cred = await signIn(target, {
+        scope,
+        signal: signingIn.signal,
+        pasted,
+        insecure: existing?.insecure,
+        caCertPath: trusted.caCertPath ?? existing?.caCertPath,
+        open: async (url) => { await vscode.env.openExternal(vscode.Uri.parse(url)); },
+        // asExternalUri tunnels the remote's localhost even when called from the UI side: only a remote host may use it
+        externalize: isRunningRemotely() ? async (url) => (await vscode.env.asExternalUri(vscode.Uri.parse(url))).toString(true) : undefined,
+      });
+      const all = await getAllCredentials();
+      const at = all.findIndex((c) => c.server === cred.server && c.id === cred.id);
+      if (at >= 0) await updateCredential(at, { ...all[at], ...cred });
+      else await addCredential(cred);
+      info(`Signed in to ${cred.server} as ${cred.id}`);
+      await this.sendState();
+      this.treeProvider.refresh();
+      this.view?.webview.postMessage({
+        type: 'loginResult',
+        success: true,
+        message: `Connected to ${cred.server} as ${cred.id}${cred.agent ? ` (agent ${cred.agent})` : ''}`,
+      });
+    } catch (err) {
+      if (this.signingIn !== signingIn) return;
+      const message = describeError(err);
+      logError(`Sign-in to ${target} failed`, err);
+      this.view?.webview.postMessage({ type: 'loginResult', success: false, message });
+    }
   }
 
   private async testServer(serverUrl: string): Promise<void> {
@@ -212,15 +319,25 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
 
     try {
+      const zt = await reachZipTies(serverUrl, cred, { fresh: true });
+      const me = zt.client && zt.state !== 'broken' ? await zt.client.whoami() : undefined;
+      const ztLine = me
+        ? `zip-ties${zt.state === 'embedded' ? ` at ${new URL(zt.client!.baseUrl).pathname}` : ''} as ${me.display_name || me.id}`
+        : zt.state === 'broken' ? `zip-ties unavailable: ${zt.reason}` : zt.state === 'off' ? 'zip-ties off' : 'no zip-ties found';
+      if (me) {
+        info(`Test ${serverUrl}: OK, ${ztLine}`);
+        this.view?.webview.postMessage({ type: 'testResult', serverUrl, success: true, message: `Connected to ${ztLine}` });
+        return;
+      }
       const client = new DevPodListClient(serverUrl, cred);
       const ns = vscode.workspace.getConfiguration('patapscoRemote').get<string>('defaultNamespace');
       const pods = await client.list(ns || undefined);
-      info(`Test ${serverUrl}: OK, ${pods.length} pods`);
+      info(`Test ${serverUrl}: OK, ${pods.length} pods, ${ztLine}`);
       this.view?.webview.postMessage({
         type: 'testResult',
         serverUrl,
         success: true,
-        message: `Connected! ${pods.length} pod${pods.length === 1 ? '' : 's'}`,
+        message: `Connected! ${pods.length} pod${pods.length === 1 ? '' : 's'} · ${ztLine}`,
       });
     } catch (err) {
       // describeError, not err.message: a TLS failure otherwise reports the

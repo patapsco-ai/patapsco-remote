@@ -19,6 +19,15 @@ export type ContentBlock =
 export interface ClientCapabilities {
   fs?: { readTextFile?: boolean; writeTextFile?: boolean };
   terminal?: boolean;
+  elicitation?: { form?: Record<string, unknown> };
+  _meta?: Record<string, unknown>;
+}
+
+/** ACP `clientInfo`: how the gateway and the harness name this window. */
+export interface ClientInfo {
+  name: string;
+  title?: string;
+  version?: string;
 }
 
 export interface PromptCapabilities {
@@ -56,6 +65,8 @@ export interface AuthMethod {
 export interface InitializeRequest {
   protocolVersion: number;
   clientCapabilities?: ClientCapabilities;
+  clientInfo?: ClientInfo;
+  _meta?: Record<string, unknown>;
 }
 
 export interface InitializeResponse {
@@ -77,6 +88,8 @@ export interface McpServerConfig {
 export interface NewSessionRequest {
   cwd: string;
   mcpServers?: McpServerConfig[];
+  clientInfo?: ClientInfo;
+  _meta?: Record<string, unknown>;
 }
 
 export interface NewSessionResponse {
@@ -88,6 +101,8 @@ export interface LoadSessionRequest {
   sessionId: string;
   cwd: string;
   mcpServers?: McpServerConfig[];
+  clientInfo?: ClientInfo;
+  _meta?: Record<string, unknown>;
 }
 
 export interface PromptRequest {
@@ -190,6 +205,34 @@ export interface RequestPermissionResponse {
   outcome: RequestPermissionOutcome;
 }
 
+/** ACP form elicitation: a question with typed fields (what `<zt-ask-card>` renders in the web chat). */
+export interface ElicitationSchemaProperty {
+  type?: string;
+  title?: string;
+  description?: string;
+  enum?: string[];
+  default?: unknown;
+  format?: string;
+}
+
+export interface ElicitationRequest {
+  sessionId?: string;
+  message: string;
+  requestedSchema?: {
+    type?: string;
+    title?: string;
+    description?: string;
+    properties?: Record<string, ElicitationSchemaProperty>;
+    required?: string[];
+  };
+  _meta?: Record<string, unknown>;
+}
+
+export type ElicitationResponse =
+  | { action: 'accept'; content: Record<string, unknown> }
+  | { action: 'decline' }
+  | { action: 'cancel' };
+
 export interface ReadTextFileRequest {
   sessionId: string;
   path: string;
@@ -237,6 +280,7 @@ export const M = {
   cancel: 'session/cancel',
   update: 'session/update',
   requestPermission: 'session/request_permission',
+  elicitationCreate: 'elicitation/create',
   readTextFile: 'fs/read_text_file',
   writeTextFile: 'fs/write_text_file',
   terminalCreate: 'terminal/create',
@@ -254,21 +298,4 @@ export function blockText(block: ContentBlock | undefined): string {
     case 'resource': return block.resource?.text || block.resource?.uri || '';
     default: return '';
   }
-}
-
-/**
- * When a turn is already running, hermes acknowledges the next prompt with an
- * ordinary assistant message and `end_turn`, having run no model. There is no
- * structured signal, so matching the two known forms is all there is; a reworded
- * upstream renders as it does today rather than breaking anything.
- */
-const BUSY_ACKS = [
-  /^Redirected the active turn with your correction\.$/,
-  /^Queued for the next turn\.(\s*\(\d+\s+queued\))?$/,
-];
-
-export function isAbandonedTurnEcho(content: string, stopReason: string): boolean {
-  if (stopReason !== 'end_turn') return false;
-  const said = content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-  return BUSY_ACKS.some((re) => re.test(said));
 }
