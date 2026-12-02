@@ -12,6 +12,7 @@ interface Args {
   configRoot: string;
   verbose: boolean;
   open: boolean;
+  hostBin?: string;
 }
 
 const USAGE = `patapsco-remote-web — browser client + relay for Patapsco Remote
@@ -25,6 +26,8 @@ Usage: patapsco-remote-web [options]
                       loopback and none is given.
   --config-root <dir> Where settings and credentials live
                       (default $XDG_CONFIG_HOME/patapsco-ai)
+  --host-bin <path>   The zip-ties-client to run (default $ZTC_BIN, else the one
+                      bin/manifest.json pins, cached or pulled)
   --no-open           Do not print the ready-to-click URL banner
   -v, --verbose       Log to stdout
   -h, --help          This text
@@ -58,6 +61,7 @@ function parseArgs(argv: string[]): Args | null {
       case '--host': args.host = next(); break;
       case '--token': args.token = next(); break;
       case '--config-root': args.configRoot = path.resolve(next()); break;
+      case '--host-bin': args.hostBin = path.resolve(next()); break;
       case '--no-open': args.open = false; break;
       case '-v': case '--verbose': args.verbose = true; break;
       case '-h': case '--help': return null;
@@ -111,6 +115,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const server = await startWebServer({
     ctx,
     rootDir,
+    configRoot: args.configRoot,
+    hostBin: args.hostBin,
     port: args.port,
     host: args.host,
     token: args.token,

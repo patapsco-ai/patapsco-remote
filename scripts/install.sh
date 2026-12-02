@@ -12,7 +12,8 @@
 # Licensed under the Apache License, Version 2.0
 
 : "${EXTENSION_ID:="PatapscoAI.remote"}"
-: "${VSIX_NAME:="patapsco-remote.vsix"}"
+: "${WORKSPACE_EXTENSION_ID:="PatapscoAI.remote-workspace"}"
+: "${VSIX_NAME:=""}"
 : "${USE_SUDO:="false"}"
 : "${DEBUG:="false"}"
 : "${VERIFY_CHECKSUM:="true"}"
@@ -26,6 +27,23 @@ HAS_OPENSSL="$(type "openssl" &> /dev/null && echo true || echo false)"
 HAS_JQ="$(type "jq" &> /dev/null && echo true || echo false)"
 HAS_CODE="$(type "code" &> /dev/null && echo true || echo false)"
 HAS_SHA256SUM="$(type "sha256sum" &> /dev/null && echo true || echo false)"
+
+# vsceTarget prints this machine's VS Code platform (darwin-arm64, linux-x64, alpine-arm64, win32-x64…) and its OCI os/arch
+vsceTarget() {
+  local os arch oci_os oci_arch
+  case "$(uname -s)" in
+    Darwin) os=darwin; oci_os=darwin ;;
+    Linux) if [ -f /etc/alpine-release ]; then os=alpine; else os=linux; fi; oci_os=linux ;;
+    MINGW*|MSYS*|CYGWIN*) os=win32; oci_os=windows ;;
+    *) echo "✖ unsupported OS $(uname -s)" >&2; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64) arch=x64; oci_arch=amd64 ;;
+    arm64|aarch64) arch=arm64; oci_arch=arm64 ;;
+    *) echo "✖ unsupported architecture $(uname -m)" >&2; exit 1 ;;
+  esac
+  echo "$os-$arch $oci_os $oci_arch"
+}
 
 # verifySupported checks that required tools are present
 verifySupported() {
@@ -239,11 +257,13 @@ authenticate() {
 downloadVsix() {
   TMP_ROOT="$(mktemp -dt patapsco-remote-installer-XXXXXX)"
   MANIFEST_FILE="$TMP_ROOT/manifest.json"
+  read -r VSCE_TARGET OCI_OS OCI_ARCH < <(vsceTarget)
+  : "${VSIX_NAME:="remote-${VSCE_TARGET}.vsix"}"
   VSIX_FILE="$TMP_ROOT/$VSIX_NAME"
 
   echo "Downloading ${EXTENSION_ID} version [${TAG}]..."
 
-  # 1. Fetch the OCI manifest (platform-agnostic, single manifest)
+  # 1. Fetch the OCI manifest (an index of one manifest per platform)
   if [ "${HAS_CURL}" == "true" ]; then
     curl -fSL --progress-bar -o "$MANIFEST_FILE" -H "Authorization: Bearer $TOKEN" \
          -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
@@ -260,9 +280,10 @@ downloadVsix() {
 
   if [[ "$media_type" == "application/vnd.oci.image.index.v1+json" ]] || \
      [[ "$(jq -r '.manifests | length // 0' "$MANIFEST_FILE" 2>/dev/null)" -gt 0 ]]; then
-    # Platform-agnostic artifact — pick the first (and likely only) manifest
+    # This machine's platform; an older platform-agnostic artifact has one manifest
     local sub_digest
-    sub_digest=$(jq -r '.manifests[0].digest' "$MANIFEST_FILE")
+    sub_digest=$(jq -r --arg os "$OCI_OS" --arg arch "$OCI_ARCH" '
+      ([.manifests[] | select(.platform.os == $os and .platform.architecture == $arch)] + .manifests) | .[0].digest' "$MANIFEST_FILE")
     if [ -z "$sub_digest" ] || [ "$sub_digest" = "null" ]; then
       echo "✖ Could not resolve manifest from OCI index"
       exit 1
@@ -279,16 +300,20 @@ downloadVsix() {
     fi
   fi
 
-  # 3. Find the .vsix blob layer
+  # 3. Find the .vsix blob layer; a build that also ships the workspace extension has a second one, installed with it
   local blob_digest
-  blob_digest=$(jq -r '
-    .layers[]
-    | select(
-        (.mediaType == "application/vsix") or
-        (.mediaType == "application/octet-stream") or
-        (.annotations["org.opencontainers.image.title"] // "" | test("\\.vsix$"))
-      )
-    | .digest' "$MANIFEST_FILE" | head -1)
+  blob_digest=$(jq -r --arg name "$VSIX_NAME" '
+    [.layers[] | select(.annotations["org.opencontainers.image.title"] // "" | . == $name)]
+    + [.layers[]
+       | select(
+           (.mediaType == "application/vsix") or
+           (.mediaType == "application/octet-stream") or
+           (.annotations["org.opencontainers.image.title"] // "" | test("\\.vsix$"))
+         )
+       | select(.annotations["org.opencontainers.image.title"] // "" | test("-workspace\\.vsix$|remote-workspace-") | not)]
+    | .[0].digest // empty' "$MANIFEST_FILE")
+  WORKSPACE_DIGEST=$(jq -r '[.layers[] | select(.annotations["org.opencontainers.image.title"] == "patapsco-remote-workspace.vsix")]
+    + [.layers[] | select(.annotations["org.opencontainers.image.title"] // "" | test("-workspace\\.vsix$"))] | .[0].digest // empty' "$MANIFEST_FILE")
 
   if [ -z "$blob_digest" ] || [ "$blob_digest" = "null" ]; then
     # Fallback: take the first layer
@@ -320,17 +345,45 @@ downloadVsix() {
     exit 1
   fi
 
+  WORKSPACE_VSIX_FILE=""
+  if [ -n "$WORKSPACE_DIGEST" ]; then
+    WORKSPACE_VSIX_FILE="$TMP_ROOT/patapsco-remote-workspace.vsix"
+    if [ "${HAS_CURL}" == "true" ]; then
+      curl -fL --progress-bar -o "$WORKSPACE_VSIX_FILE" -H "Authorization: Bearer $TOKEN" \
+           "https://$REG/v2/$REPO/blobs/$WORKSPACE_DIGEST"
+    else
+      wget --show-progress -qO "$WORKSPACE_VSIX_FILE" --header="Authorization: Bearer $TOKEN" \
+           "https://$REG/v2/$REPO/blobs/$WORKSPACE_DIGEST"
+    fi
+    verifyWorkspaceDigest
+  fi
+
   BUILD_REVISION=$(jq -r '.annotations["org.opencontainers.image.revision"] // empty' "$MANIFEST_FILE")
   verifyChecksum
 
   echo "✓ Downloaded $VSIX_NAME ($(du -h "$VSIX_FILE" | cut -f1))"
 }
 
+# verifyWorkspaceDigest checks the workspace .vsix against the manifest digest it was fetched by
+verifyWorkspaceDigest() {
+  local actual
+  if [ "${HAS_SHA256SUM}" == "true" ]; then
+    actual=$(sha256sum "$WORKSPACE_VSIX_FILE" | awk '{print $1}')
+  else
+    actual=$(openssl dgst -sha256 "$WORKSPACE_VSIX_FILE" | awk '{print $NF}')
+  fi
+  if [ "sha256:$actual" != "$WORKSPACE_DIGEST" ]; then
+    echo "✖ Workspace extension digest mismatch: expected $WORKSPACE_DIGEST, got sha256:$actual"
+    exit 1
+  fi
+}
+
 # verifyChecksum checks the .vsix against the .sha256 file published beside it (when the build has one)
 verifyChecksum() {
   if [ "${VERIFY_CHECKSUM}" != "true" ]; then return; fi
   local sum_digest expected actual
-  sum_digest=$(jq -r '.layers[] | select(.annotations["org.opencontainers.image.title"] // "" | test("\\.sha256$")) | .digest' "$MANIFEST_FILE" | head -1)
+  # an entry carries several VSIXes (linux and alpine share one): the checksum is the one named after ours
+  sum_digest=$(jq -r --arg name "$(basename "$VSIX_FILE").sha256" '.layers[] | select(.annotations["org.opencontainers.image.title"] == $name) | .digest' "$MANIFEST_FILE" | head -1)
   if [ -z "$sum_digest" ] || [ "$sum_digest" = "null" ]; then
     echo "⚠ This build publishes no checksum; not verified"
     return
@@ -355,7 +408,11 @@ verifyChecksum() {
 # installExtension installs the .vsix into VS Code
 installExtension() {
   echo "Installing ${EXTENSION_ID} into VS Code..."
-  code --install-extension "$VSIX_FILE" --force
+  if [ -n "${WORKSPACE_VSIX_FILE:-}" ]; then
+    code --install-extension "$WORKSPACE_VSIX_FILE" --install-extension "$VSIX_FILE" --force
+  else
+    code --install-extension "$VSIX_FILE" --force
+  fi
   echo "✓ Extension installed"
 }
 
@@ -371,6 +428,9 @@ uninstall() {
 
   echo "Removing ${EXTENSION_ID}..."
   code --uninstall-extension "$EXTENSION_ID"
+  if code --list-extensions 2>/dev/null | grep -qi "^${WORKSPACE_EXTENSION_ID}$"; then
+    code --uninstall-extension "$WORKSPACE_EXTENSION_ID"
+  fi
   echo "✓ Extension removed"
 }
 

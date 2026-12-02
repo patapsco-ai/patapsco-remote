@@ -14,9 +14,13 @@ getting-started instructions live in the [project README](../README.md).
   test commands, project architecture, and the release process.
 - **[browser-client.md](browser-client.md)** — Running the UI in a browser over
   localhost instead of as a VS Code extension, for a fast edit/exercise loop.
-- **[acp.md](acp.md)** — How the client drives an agent over ACP: transports,
-  session continuity across machines, and the local-access bridge with its
-  permission gate.
+- **[zip-ties-client-backend.md](zip-ties-client-backend.md)** — `zip-ties-client
+  host`, the process every zip-ties surface talks to: where it runs, how its
+  binary is found, and the wire between it and the extension.
+- **[workspace-extension.md](workspace-extension.md)** — The second extension,
+  which starts the host where a remote window's files are.
+- **[chat-wire.md](chat-wire.md)** — What the chat panel receives: state and
+  incremental patches.
 - **[zip-ties.md](zip-ties.md)** — Agent chat through zip-ties, on a gateway or
   behind the platform: setup, what the tree lists, chat over its
   session-per-socket ACP surface, several windows on one chat, editor

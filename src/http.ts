@@ -56,6 +56,7 @@ export interface HttpInit {
    * `insecure` is set.
    */
   caCertPath?: string;
+  caPem?: string;
 }
 
 /** Expand a leading `~` so hand-typed paths from the settings panel resolve. */
@@ -149,26 +150,30 @@ export interface TlsOptions {
  * understand. Kept here so the WebSocket paths can't drift from the HTTP one.
  */
 export async function tlsOptionsFor(
-  server: { insecure?: boolean; caCertPath?: string },
+  server: { insecure?: boolean; caCertPath?: string; caPem?: string },
 ): Promise<TlsOptions> {
   if (server.insecure) return { rejectUnauthorized: false };
-  if (!server.caCertPath) return {};
+  const extra = server.caPem ? splitPems(server.caPem) : server.caCertPath ? await loadCaCerts(server.caCertPath) : [];
+  if (extra.length === 0) {
+    if (server.caPem) throw new Error('No PEM certificates in the trusted certificate');
+    return {};
+  }
   // A trusted file may hold only what the server presented (no root): its own certificates are the anchors.
-  return { ca: [...tls.rootCertificates, ...(await loadCaCerts(server.caCertPath))], allowPartialTrustChain: true } as TlsOptions;
+  return { ca: [...tls.rootCertificates, ...extra], allowPartialTrustChain: true } as TlsOptions;
 }
 
 /** Matches fetch's own ceiling. */
 const MAX_REDIRECTS = 20;
 
 /** Internal init for the node path: TLS already resolved to concrete options. */
-type NodeInit = Omit<HttpInit, 'insecure' | 'caCertPath'> & { tls: TlsOptions };
+type NodeInit = Omit<HttpInit, 'insecure' | 'caCertPath' | 'caPem'> & { tls: TlsOptions };
 
 export async function httpFetch(url: string, init: HttpInit = {}): Promise<HttpResponse> {
-  const { insecure, caCertPath, ...rest } = init;
+  const { insecure, caCertPath, caPem, ...rest } = init;
   // Default servers keep the platform fetch verbatim; only a server with a TLS
   // override configured takes the node path.
-  if (!insecure && !caCertPath) return fetch(url, rest as RequestInit);
-  return nodeFetch(url, { ...rest, tls: await tlsOptionsFor({ insecure, caCertPath }) }, MAX_REDIRECTS);
+  if (!insecure && !caCertPath && !caPem) return fetch(url, rest as RequestInit);
+  return nodeFetch(url, { ...rest, tls: await tlsOptionsFor({ insecure, caCertPath, caPem }) }, MAX_REDIRECTS);
 }
 
 function abortError(): Error {

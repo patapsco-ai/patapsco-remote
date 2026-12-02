@@ -1,7 +1,8 @@
 import type { Credential } from '../credentials.js';
+import { apiUrl, type ZtEndpoint } from '../core/zipties/discovery.js';
+import { httpFetch } from '../http.js';
 import { loginWithBrowser } from '../node/zipties/login.js';
 import { discoverZipTies } from './discovery.js';
-import { ZipTiesClient } from './api.js';
 
 export function normalizeServerUrl(value: string): string {
   const trimmed = value.trim().replace(/\/+$/, '');
@@ -52,6 +53,15 @@ export async function signIn(serverUrl: string, opts: SignInOptions): Promise<Cr
     caCertPath: opts.caCertPath || undefined,
     agent: result.agent || opts.agent,
   };
-  const me = await new ZipTiesClient(server, draft, found.endpoint).whoami();
+  const me = await whoami(found.endpoint, draft);
   return { ...draft, id: me.id };
+}
+
+/** Asked here, not through the host: the token is not one the host holds until it is saved. */
+async function whoami(endpoint: ZtEndpoint, cred: Credential): Promise<{ id: string }> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${cred.token}`, Accept: 'application/json' };
+  if (endpoint.via === 'platform') headers['X-PatapscoAI-Token'] = cred.token;
+  const resp = await httpFetch(apiUrl(endpoint, '/whoami'), { headers, insecure: cred.insecure, caCertPath: cred.caCertPath });
+  if (!resp.ok) throw new Error(`GET /whoami → ${resp.status}`);
+  return await resp.json() as { id: string };
 }

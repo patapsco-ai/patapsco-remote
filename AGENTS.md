@@ -79,9 +79,11 @@ paragraphs and one list at most.
 
 Hexagonal, and the boundary is enforced:
 
-- `src/core/**` — pure logic, no host dependencies. The ACP client, session
-  sync, transcript storage, credential storage, tunnel orchestration. `npm run check:boundary` fails if it imports `vscode` or a
+- `src/core/**` — pure logic, no host dependencies. Credential storage, consent
+  policy, tunnel orchestration, the zip-ties-client host's wire. `npm run check:boundary` fails if it imports `vscode` or a
   concrete transport; reach side effects through a port in `core/ports.ts`.
+- `src/backend/**` — `zip-ties-client host`, which runs every chat, socket and
+  shared folder (`docs/zip-ties-client-backend.md`); the extension only shows it.
 - `src/vscode/adapters/**` — bind core ports to real implementations.
 - `src/node/**` — Node adapters shared by both hosts (`ws` transports, file-backed
   session memory).
@@ -91,7 +93,8 @@ Hexagonal, and the boundary is enforced:
   `BaseApiClient.fetch` so per-server TLS applies in one place.
 
 Two hosts run the same core, so anything host-agnostic belongs in `core` and not
-in one of them. Chat transcripts are the zip-ties gateway's, not this client's.
+in one of them. Chat transcripts are the zip-ties gateway's, and the chat engine
+is zip-ties-client's (`src/host/chat/` there), not this client's.
 
 ## Conventions that cost an iteration if skipped
 

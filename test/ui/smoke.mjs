@@ -137,10 +137,21 @@ try {
   await zt.waitForSelector('.agent-chat-work', { timeout: 2000 }).catch(() => {});
   const worked = await zt.locator('.agent-chat-work > summary').innerText();
   check(/Worked\s*· 2 tool calls/.test(worked), 'two tool calls fold into one Worked row');
-  check(await zt.locator('.agent-chat-work .agent-chat-toolcard').count() === 2, 'the row holds both tool cards');
-  check(await zt.locator('.agent-chat-turn-assistant > .agent-chat-msg-assistant', { hasText: 'There is a helper.' }).count() === 1, 'the agent\'s words stay outside the fold');
-  check(await zt.locator('.agent-chat-work .agent-chat-think').first().evaluate((d) => d.textContent.includes('reading the pool') && !!d.nextElementSibling?.querySelector('[data-fold="tool:a"]')), 'the thought sits in the fold, before the calls that followed it');
+  check(await zt.locator('.agent-chat-work .agent-chat-toolcard').count() === 0, 'a closed Worked row draws none of its cards');
   await zt.locator('.agent-chat-work > summary').click();
+  await zt.waitForTimeout(150);
+  check(await zt.locator('.agent-chat-work .agent-chat-toolcard').count() === 2, 'opened, the row holds both tool cards');
+  check(await zt.locator('.agent-chat-turn-assistant > .agent-chat-row > .agent-chat-msg-assistant', { hasText: 'There is a helper.' }).count() === 1, 'the agent\'s words stay outside the fold');
+  check(await zt.locator('.agent-chat-work .agent-chat-think').first().evaluate((d) => !d.open && !d.textContent.includes('reading the pool') && !!d.closest('.agent-chat-row').nextElementSibling?.querySelector('[data-fold="tool:a"]')), 'the thought sits in the fold, before the calls that followed it, its text not drawn while closed');
+  await zt.locator('.agent-chat-work .agent-chat-think > summary').first().click();
+  await zt.waitForTimeout(150);
+  check(await zt.locator('.agent-chat-work .agent-chat-think').first().evaluate((d) => d.open && d.textContent.includes('reading the pool')), 'opening a thought draws its text');
+  const bigTurn = { id: 'big', role: 'assistant', content: 'working on it', _streaming: true,
+    thoughts: Array.from({ length: 150 }, (_, i) => ({ text: 'thinking hard '.repeat(300), at: 0, order: 2 * i })),
+    tool_calls: Array.from({ length: 150 }, (_, i) => ({ id: 'big' + i, name: 'bash', arguments: '{"command":"rg x"}', result: 'line\n'.repeat(1000), status: 'done', at: 0, order: 2 * i + 1 })) };
+  await put({ ...base, groupWork: true, clients: [], messages: [bigTurn] });
+  const drawn = await zt.locator('.agent-chat-turn[data-id="big"]').evaluate((d) => d.innerHTML.length);
+  check(drawn < 200_000, `a streaming turn of 150 calls and 150 long thoughts draws small while folded (${drawn} chars)`);
   await put({ ...base, groupWork: true, clients: [], messages: [turn] });
   check(await zt.locator('.agent-chat-work').evaluate((d) => d.open), 'an opened fold stays open across updates');
   await zt.locator('.agent-chat-toolcard[data-fold="tool:a"] > summary').click();
@@ -152,6 +163,30 @@ try {
   await put({ ...base, groupWork: true, clients: [], messages: [doneC] });
   check(await zt.locator('.agent-chat-toolcard[data-fold="tool:c"]').evaluate((d) => d.open), 'a running card you are reading stays open when it finishes');
   check(!(await zt.locator('.agent-chat-toolcard[data-fold="tool:b"]').evaluate((d) => d.open)), 'cards nobody opened keep their default');
+  const t0 = Date.parse('2026-11-18T10:00:00Z');
+  await put({ ...base, groupWork: false, clients: [], messages: [
+    { id: 'du', role: 'user', content: 'look at the pool', startedAt: t0 },
+    { id: 'da', role: 'assistant', content: 'The pool is fine.', startedAt: t0 + 2000, updatedAt: t0 + 9000,
+      thoughts: [{ text: 'checking', at: 0, order: 0, startedAt: t0 + 2000, updatedAt: t0 + 3000 }],
+      tool_calls: [{ id: 'k1', name: 'grep', arguments: '{"pattern":"pool"}', result: 'x', status: 'done', at: 0, order: 1, startedAt: t0 + 3000, endedAt: t0 + 5500 },
+        { id: 'k2', name: 'cat', arguments: '{}', status: 'error', at: 0, order: 2, startedAt: t0 + 6000, endedAt: t0 + 6100 }] },
+  ] });
+  const dots = await zt.locator('.agent-chat-dot').evaluateAll((els) => els.map((e) => e.className.replace('agent-chat-dot ', '')));
+  check(JSON.stringify(dots) === JSON.stringify(['is-user', 'is-msg', 'is-ok', 'is-bad', 'is-msg']), `a dot beside every item, coloured by kind and outcome (${dots.join(' ')})`);
+  await zt.locator('.agent-chat-dot.is-ok').hover();
+  await zt.waitForTimeout(250);
+  check(await zt.locator('.agent-chat-pop').isHidden(), 'passing over a dot shows nothing');
+  await zt.waitForTimeout(400);
+  const report = await zt.locator('.agent-chat-pop').innerText();
+  check(/Tool · grep/.test(report) && /Started/.test(report) && /Took\s+2\.5 s/.test(report) && /Input\s+pattern/.test(report), 'resting on it shows the call\'s report: its times first');
+  await zt.mouse.move(5, 400);
+  check(await zt.locator('.agent-chat-pop').isHidden(), 'leaving the dot hides it');
+  await zt.locator('.agent-chat-dot.is-msg').last().hover();
+  await zt.waitForTimeout(650);
+  check(/Message/.test(await zt.locator('.agent-chat-pop').innerText()) && /Took\s+2\.9 s/.test(await zt.locator('.agent-chat-pop').innerText()), 'the agent\'s words run from the last call to the end of the turn');
+  if (process.env.ZT_SHOTS) await zt.screenshot({ path: `${process.env.ZT_SHOTS}/dots.png` });
+  await zt.mouse.move(5, 400);
+  check((await zt.locator('.agent-chat-last').innerText()).startsWith('last activity ·'), 'the last item says when the chat last moved');
   const selectIn = (text) => zt.evaluate((t) => {
     const el = [...document.querySelectorAll('.agent-chat-msg-assistant p')].find((p) => p.textContent.includes(t));
     const node = el.firstChild; const at = node.nodeValue.indexOf(t);
@@ -199,8 +234,39 @@ try {
   check(await zt.locator('#attach').isDisabled(), 'attach is off for an agent that takes no images');
   await put({ ...base, sessionId: null, messages: [], sessions: [{ id: 'old', title: 'Earlier chat', updatedAt: 1, windows: ['VS Code · zip-ties'] }] });
   check((await zt.locator('.agent-chat-recent').innerText()).includes('open in VS Code · zip-ties'), 'an empty chat lists recent chats and where they are open');
+  const win = (id, w, workspace) => ({ id, name: 'VS Code', workspace, capabilities: { _meta: { 'patapsco/window': w } } });
+  await put({ ...base, groupWork: true, clientId: 19, messages: [],
+    clients: [win(19, 'A', null), win(20, 'B', '/w/patapsco-ai-platform'), win(21, 'B', null), win(22, 'A', '/w/zip-ties')] });
+  check((await zt.locator('[data-act="clients"] .agent-chat-count').innerText()) === '2', 'a window\'s chat and its folder count once');
+  if (!(await zt.locator('.agent-chat-clients').count())) await zt.locator('[data-act="clients"]').click();
+  const wins = zt.locator('.agent-chat-clients > ul > li');
+  check(await wins.count() === 2, 'one line per window');
+  check(/this window/.test(await wins.nth(0).innerText()) && (await wins.nth(0).locator('.agent-chat-client-folders li').innerText()).includes('zip-ties'), 'this window, its folder nested under it');
+  check((await wins.nth(1).locator('.agent-chat-client-folders li').innerText()).includes('patapsco-ai-platform'), 'the other window, its folder under it');
+  if (process.env.ZT_SHOTS) await zt.screenshot({ path: `${process.env.ZT_SHOTS}/windows.png` });
+  await zt.locator('[data-act="clients"]').click();
   check(ztErrors.length === 0, `no page errors with an agent listed${ztErrors.length ? `: ${ztErrors.join('; ')}` : ''}`);
   await zt.close();
+
+  console.log('\ncode blocks (/ui/chat)');
+  const cbx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  const cb = await cbx.newPage();
+  await cb.goto(`http://127.0.0.1:${port}/ui/chat`, { waitUntil: 'networkidle' });
+  await cb.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), {
+    ...base, groupWork: true, clients: [], messages: [{ id: 'cb', role: 'assistant', content: 'Run:\n\n```sh\njust check\nnpm test\n```' }],
+  });
+  await cb.waitForTimeout(150);
+  const copy = cb.locator('.agent-chat-msg-assistant pre .agent-chat-copy');
+  check(await copy.count() === 1, 'a fenced block in a reply has a copy button');
+  check(await copy.evaluate((b) => getComputedStyle(b).opacity) === '0', 'it stays hidden until the block is hovered');
+  await cb.locator('.agent-chat-msg-assistant pre').hover();
+  await cb.waitForTimeout(200);
+  check(await copy.evaluate((b) => getComputedStyle(b).opacity) === '1', 'hovering the block shows it');
+  const box = await copy.boundingBox(); const pre = await cb.locator('.agent-chat-msg-assistant pre').boundingBox();
+  check(box.x + box.width > pre.x + pre.width - 12 && box.y < pre.y + 12, 'it sits in the upper right');
+  await copy.click();
+  check(await cb.evaluate(() => navigator.clipboard.readText()) === 'just check\nnpm test\n', 'clicking it copies the block\'s text');
+  await cbx.close();
 
   console.log('\ncertificate trust (/ui/settings)');
   const st = await browser.newPage();
@@ -255,6 +321,12 @@ try {
     'send and upload sit inside the entry box');
   check(await lw.locator('#input').getAttribute('placeholder') === 'Message zt-claude-code-0mvzrg9q…', 'the box names the agent');
   check(await lw.locator('#send').isDisabled(), 'nothing typed: Send is off');
+  await lw.locator('#file').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+  await lw.waitForTimeout(200);
+  await lw.locator('.agent-chat-chip-preview').click();
+  check(await lw.locator('.agent-chat-zoom img').count() === 1, 'a pasted image not sent yet opens in the lightbox');
+  await lw.locator('.agent-chat-zoom').click();
+  await lw.locator('.agent-chat-chip-remove').click();
   await lw.locator('#slash').click();
   check(await lw.locator('#input').inputValue() === '/', 'the / button starts a command');
   check(!(await lw.locator('#send').isDisabled()), 'something typed: Send is on');
@@ -304,6 +376,116 @@ try {
   const answered = (await lw.evaluate(() => window.sent)).find((m) => m.type === 'answerAsk');
   check(!!answered && answered.answer.action === 'accept' && answered.answer.content.answer === 'Yes' && answered.answer.content.note === 'after lunch',
     'one click on an option answers, with what was typed');
+
+  const two = { id: 'ask-2', agent: 'claude', message: 'Colour and size?', schema: { type: 'object',
+    properties: { color: { type: 'string', enum: ['red', 'blue'] }, size: { type: 'string', enum: ['small', 'large'] } } } };
+  await lw.evaluate(() => { window.sent = []; });
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, asks: [two] });
+  await lw.waitForTimeout(150);
+  const both = lw.locator('.agent-chat-asks .agent-chat-askcard');
+  await both.locator('.ask-opt', { hasText: 'blue' }).click();
+  await lw.waitForTimeout(100);
+  check(!(await lw.evaluate(() => window.sent)).some((m) => m.type === 'answerAsk'), 'beside another question an option is a pick, not the answer');
+  await both.locator('.ask-opt', { hasText: 'large' }).click();
+  await both.locator('button[type=submit]').click();
+  await lw.waitForTimeout(100);
+  const picked = (await lw.evaluate(() => window.sent)).find((m) => m.type === 'answerAsk');
+  check(!!picked && picked.answer.content.color === 'blue' && picked.answer.content.size === 'large', 'Submit answers every question');
+  const showChat = async (st) => { await lw.evaluate((s) => window.postMessage({ type: 'state', state: s }, '*'), st); await lw.waitForTimeout(120); };
+  await showChat({ ...local, asks: [], sessionId: 'd1' });
+  await lw.locator('#input').fill('half a thought for d1');
+  await lw.locator('#input').dispatchEvent('input');
+  await lw.locator('#file').setInputFiles({ name: 'd1.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+  await lw.waitForTimeout(150);
+  await showChat({ ...local, asks: [], sessionId: 'd2' });
+  check(await lw.locator('#input').inputValue() === '' && await lw.locator('.agent-chat-chip').count() === 0, 'another conversation has its own, empty draft');
+  await lw.locator('#input').fill('d2 words');
+  await lw.locator('#input').dispatchEvent('input');
+  await showChat({ ...local, asks: [], sessionId: 'd1' });
+  check(await lw.locator('#input').inputValue() === 'half a thought for d1' && await lw.locator('.agent-chat-chip').count() === 1, 'going back brings its draft back, attachments too');
+  await showChat({ ...local, asks: [], sessionId: 'd2' });
+  check(await lw.locator('#input').inputValue() === 'd2 words', 'and the other keeps its own');
+  await lw.locator('#input').fill('');
+  await lw.locator('#input').dispatchEvent('input');
+  await showChat({ ...local, asks: [], sessionId: null, streaming: true });
+  await lw.locator('#input').fill('typed while the new chat starts');
+  await lw.locator('#input').dispatchEvent('input');
+  await showChat({ ...local, asks: [], sessionId: 'd3', streaming: true });
+  check(await lw.locator('#input').inputValue() === 'typed while the new chat starts', 'a new chat that gets its session keeps what is being typed');
+  await lw.locator('#input').fill('');
+  await lw.locator('#input').dispatchEvent('input');
+  await showChat({ ...local, asks: [], sessionId: 'd1' });
+  await lw.locator('.agent-chat-chip-remove').click();
+  await lw.locator('#input').fill('');
+  await lw.locator('#input').dispatchEvent('input');
+
+  const busy = { ...local, asks: [], streaming: true, sessionId: 'ses_q', streamingSessionId: 'ses_q' };
+  await lw.evaluate(() => { window.sent = []; });
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), busy);
+  await lw.waitForTimeout(150);
+  check((await lw.locator('#send').getAttribute('title')) === 'Stop', 'while the agent works an empty box makes the button Stop');
+  await lw.locator('#input').fill('after this turn');
+  check((await lw.locator('#send').getAttribute('title') || '').startsWith('Queue'), 'typed text makes it Queue');
+  await lw.locator('#input').press('Enter');
+  await lw.waitForTimeout(100);
+  let sent = await lw.evaluate(() => window.sent);
+  check(sent.some((m) => m.type === 'enqueue' && m.text === 'after this turn') && !sent.some((m) => m.type === 'stop'), 'Enter queues, it does not stop the agent');
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...busy, queue: [{ id: 'msg_1', text: 'after this turn' }] });
+  await lw.waitForTimeout(150);
+  const row = lw.locator('.agent-chat-queued');
+  check(await row.count() === 1 && (await row.innerText()).includes('after this turn'), 'the queue is a stack above the composer');
+  await row.locator('[data-qact=edit]').click();
+  await lw.locator('.agent-chat-queued-edit').fill('rewritten');
+  await lw.locator('.agent-chat-queued-edit').press('Enter');
+  await lw.locator('[data-qact=remove]').click();
+  await lw.locator('.agent-chat-queue-now').click();
+  await lw.waitForTimeout(100);
+  sent = await lw.evaluate(() => window.sent);
+  check(sent.some((m) => m.type === 'editQueued' && m.id === 'msg_1' && m.text === 'rewritten'), 'a queued message is edited in place');
+  check(sent.some((m) => m.type === 'withdrawQueued' && m.id === 'msg_1'), 'and removed');
+  check(sent.some((m) => m.type === 'sendQueuedNow'), 'the button beside the stack sends it now');
+
+  await lw.evaluate(() => { window.sent = []; });
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, workspaceOffer: { where: 'Dev Container', phase: 'offer' } });
+  await lw.waitForTimeout(150);
+  const offer = lw.locator('.agent-chat-offer');
+  check(await offer.count() === 1 && (await offer.innerText()).includes('stall while VS Code is in the background'), 'a window serving agents itself offers the workspace extension in the chat');
+  await offer.locator('[data-act=installWorkspace]').click();
+  await offer.locator('[data-act=neverOffer]').click();
+  await lw.waitForTimeout(100);
+  sent = await lw.evaluate(() => window.sent);
+  check(sent.some((m) => m.type === 'installWorkspace'), 'Install in Dev Container is one click');
+  check(sent.some((m) => m.type === 'dismissWorkspaceOffer' && m.forever === true), 'and it can be turned off for good');
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, workspaceOffer: { where: 'Dev Container', phase: 'reload' } });
+  await lw.waitForTimeout(150);
+  check(await lw.locator('.agent-chat-offer [data-act=reloadWindow]').count() === 1, 'when VS Code does not start it at once, the next click reloads');
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, workspaceOffer: { where: 'Dev Container', phase: 'update' } });
+  await lw.waitForTimeout(150);
+  check((await lw.locator('.agent-chat-offer [data-act=installWorkspace]').innerText()) === 'Update in Dev Container' && /older/.test(await lw.locator('.agent-chat-offer').innerText()),
+    'an out-of-date workspace extension is offered an update');
+  if (process.env.ZT_SHOTS) await lw.screenshot({ path: `${process.env.ZT_SHOTS}/workspace-offer.png` });
+
+  const tab = (sid, title, extra = {}) => ({ key: 'k', agent: 'claude', sid, title, streaming: false, active: false, ...extra });
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, workspaceOffer: null, tabs: [tab('s1', 'Fix the queue', { active: true })] });
+  await lw.waitForTimeout(150);
+  check(await lw.locator('.agent-chat-tab').count() === 0 && await lw.locator('.agent-chat-tabs').isHidden(), 'one open conversation: no tabs');
+  await lw.evaluate((st) => window.postMessage({ type: 'state', state: st }, '*'), { ...local, workspaceOffer: null, tabs: [
+    tab('s1', 'Fix the queue', { active: true }), tab('s2', 'Platform release', { streaming: true }), { ...tab('s3', 'Pods', { key: 'k2', agent: 'hermes' }) },
+  ] });
+  await lw.waitForTimeout(150);
+  const tabs = lw.locator('.agent-chat-tab');
+  check(await tabs.count() === 3 && (await tabs.nth(0).getAttribute('class')).includes('active'), 'two or more: a tab each, below the agent picker, the one on screen marked');
+  check(await lw.evaluate(() => { const t = document.querySelector('.agent-chat-tabs'); return t.previousElementSibling.classList.contains('agent-chat-aglist'); }), 'the tabs sit right below the agent picker');
+  check(await tabs.nth(1).locator('.agent-chat-tab-dot.is-live').count() === 1, 'a tab whose agent is working says so');
+  check((await tabs.nth(2).innerText()).includes('hermes'), 'tabs of several agents name the agent');
+  await lw.evaluate(() => { window.sent = []; });
+  await tabs.nth(1).click();
+  await tabs.nth(2).locator('.agent-chat-tab-close').click({ force: true });
+  await lw.waitForTimeout(100);
+  sent = await lw.evaluate(() => window.sent);
+  check(sent.some((m) => m.type === 'switchTab' && m.id === 'k' && m.sid === 's2'), 'a click on a tab brings that conversation on screen');
+  check(sent.some((m) => m.type === 'closeTab' && m.id === 'k2' && m.sid === 's3') && !sent.some((m) => m.type === 'switchTab' && m.sid === 's3'), 'its × closes it, without switching to it first');
+  if (process.env.ZT_SHOTS) await lw.screenshot({ path: `${process.env.ZT_SHOTS}/tabs.png` });
   await lw.close();
 
   console.log('\nshell (/)');

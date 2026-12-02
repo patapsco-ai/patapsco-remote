@@ -1,8 +1,8 @@
 import { findCredential, type Credential } from '../credentials.js';
 import { debug, info } from '../log.js';
 import { ZipTiesClient } from './api.js';
-import { discoverZipTies } from './discovery.js';
 import { feedFor } from './feed.js';
+import { hostProblem, hostReach, whenHost } from './hostTransport.js';
 
 export interface ZtReach {
   /** Set when agent chat on this server goes through zip-ties. */
@@ -20,15 +20,17 @@ export async function reachZipTies(serverUrl: string, cred?: Credential, opts: {
   const credential = cred ?? await findCredential(serverUrl);
   if (!credential) return { state: 'no-credential' };
   if (credential.ztPath === 'off') return { state: 'off' };
+  const host = await whenHost();
+  if (!host) return { state: 'broken', reason: `zip-ties-client is not running${hostProblem() ? `: ${hostProblem()}` : ''}` };
   const key = `${serverUrl.replace(/\/+$/, '')}\t${credential.token}`;
   const hit = probes.get(key);
   // a miss is kept briefly: a gateway restarting must not read as "no zip-ties here" for a whole minute
   const ttl = hit?.reach.client ? PROBE_TTL_MS : MISS_TTL_MS;
   if (hit && !opts.fresh && (Date.now() - hit.at < ttl || (hit.reach.client && feedFor(hit.reach.client).open))) return hit.reach;
-  const found = await discoverZipTies(serverUrl, credential);
+  const found = await hostReach(host, serverUrl);
   const reach: ZtReach = found.endpoint
-    ? { client: new ZipTiesClient(serverUrl, credential, found.endpoint), state: found.endpoint.via === 'platform' ? 'embedded' : 'direct' }
-    : { state: 'absent', reason: found.reason };
+    ? { client: new ZipTiesClient(serverUrl, found.endpoint), state: found.endpoint.via === 'platform' ? 'embedded' : 'direct' }
+    : { state: found.state === 'direct' || found.state === 'embedded' ? 'absent' : found.state, reason: found.reason };
   if (hit?.reach.state !== reach.state) info(`zip-ties at ${serverUrl}: ${reach.state}${reach.reason ? ` (${reach.reason})` : ''}`);
   else debug(`zip-ties at ${serverUrl}: ${reach.state}`);
   probes.set(key, { at: Date.now(), reach });

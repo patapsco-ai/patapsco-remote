@@ -13,9 +13,11 @@ import type { WebContext } from './config.js';
 export interface ServerOptions {
   ctx: WebContext;
   rootDir: string;
+  configRoot: string;
   port: number;
   host: string;
   token?: string;
+    hostBin?: string;
 }
 
 const MIME: Record<string, string> = {
@@ -37,7 +39,7 @@ export interface RunningServer {
 }
 
 export async function startWebServer(opts: ServerOptions): Promise<RunningServer> {
-  const chat = new WebChatSession(opts.ctx);
+  const chat = new WebChatSession(opts.ctx, { bin: opts.hostBin, rootDir: opts.rootDir, configRoot: opts.configRoot });
   const settings = new WebSettingsHost(opts.ctx);
   const assetsDir = path.resolve(opts.rootDir, 'assets');
   const outDir = path.resolve(opts.rootDir, 'out');
@@ -118,7 +120,8 @@ export async function startWebServer(opts: ServerOptions): Promise<RunningServer
     const send = (payload: unknown): void => {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(payload));
     };
-    const detach = surface === 'settings' ? settings.attach(send) : chat.attach(send);
+    const panel = surface === 'chat' ? chat.attach(send) : undefined;
+    const detach = panel ? panel.detach : settings.attach(send);
     debug(`${surface} client attached`);
 
     ws.on('message', (raw) => {
@@ -126,9 +129,9 @@ export async function startWebServer(opts: ServerOptions): Promise<RunningServer
       try { msg = JSON.parse(String(raw)) as { type?: string } & Record<string, unknown>; }
       catch { warn(`${surface}: unparseable frame`); return; }
       if (typeof msg.type !== 'string') { warn(`${surface}: frame with no type`); return; }
-      const handled = surface === 'settings'
-        ? settings.handle(msg as SettingsInbound)
-        : chat.handle(msg as Inbound);
+      const handled = panel
+        ? panel.handle(msg as Inbound)
+        : settings.handle(msg as SettingsInbound).then(() => chat.credentialsChanged());
       handled.catch((err) => logError(`${surface} message ${String(msg.type)} failed`, err));
     });
     ws.on('close', () => { detach(); debug(`${surface} client detached`); });
@@ -184,6 +187,7 @@ function chatDocument(): string {
 <script src="${v('hljs-dockerfile.min.js')}"></script>
 <script src="${v('hljs-hcl.min.js')}"></script>
 <script src="${v('hljs-properties.min.js')}"></script>
+<script src="/assets/chat/wire.js"></script>
 <script src="/assets/chat/chat.js"></script>
 </body></html>`;
 }

@@ -24,3 +24,7 @@ eslint.config.mjs
 out/connectProbe.cjs
 out/cli/**
 out/web/**
+workspace/**
+!out/remote-workspace.vsix
+dist/**
+target/**

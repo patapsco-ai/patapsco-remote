@@ -52,13 +52,6 @@ export interface AgentWorkspace {
   createdByDisplayName?: string;
 }
 
-export type {
-  PanelMessage,
-  ToolCallView,
-  TrailEntry,
-  TrailGroup,
-} from './core/chat/types.js';
-
 export interface CreateDevPodRequest {
   name?: string;
   namespace?: string;

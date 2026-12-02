@@ -34,8 +34,8 @@ Every task has a `just` recipe and an npm-script equivalent:
 | Test | — | `npm test` |
 | UI test | — | `just ui` |
 | Lint | `just lint` | `npm run lint` |
-| Package a `.vsix` | `just package` | `npm run package` |
-| Build + install locally | `just dev` | — |
+| Package both `.vsix` | `just package` | — |
+| Build + install both | `just install-ext` | — |
 
 `npm run build` runs the type-check, the esbuild bundle, and the codicon asset
 copy. Packaging depends on that asset copy, so prefer it over calling `esbuild`
@@ -49,22 +49,19 @@ directly.
 ## Architecture
 
 - `src/core/` — pure logic with no host dependencies (authority parsing, tunnel
-  orchestration, install-target selection, chat transcript replay, the ACP
-  client). Unit-testable in isolation; `npm run check:boundary` enforces that it
-  stays free of `vscode` imports.
-- `src/core/chat/` — what a rendered conversation is made of: the panel message
-  and tool-call shapes, the thinking wrapper and the trail merge.
-- `src/core/acp/` — Agent Client Protocol client (JSON-RPC peer, session stream
-  folder, local access). Transport-free.
-- `src/core/zipties/` — what the zip-ties gateway gives a client that is not
-  ACP: the replay rows, the discovery document and the browser grant.
-- `src/zipties/` — the zip-ties client: login, REST, the per-chat socket and the
-  controller the chat surfaces share.
+  orchestration, install-target selection, credentials, consent policy, the
+  zip-ties-client host's wire and binary manifest). Unit-testable in isolation;
+  `npm run check:boundary` enforces that it stays free of `vscode` imports.
+- `src/backend/` — starting and talking to `zip-ties-client host`, and the
+  `ui/*` requests it makes of this window. See
+  [zip-ties-client-backend.md](zip-ties-client-backend.md).
+- `src/zipties/` — the zip-ties surfaces (tree data, huddles, artifacts,
+  projects, agent terminal, sign-in) over the host's REST, feed and sockets.
 - `src/vscode/adapters/` — thin adapters binding `core` ports to real
-  implementations (`ws`, clock, logger, output channel, secret storage).
+  implementations (`ws`, clock, logger, output channel, consent modals).
 - `src/web/` — the browser-hosted client and relay (`just web`). Serves the same
-  webview assets over localhost and binds their host side to the same core
-  modules. See [browser-client.md](browser-client.md).
+  webview assets over localhost; its chat goes through the same host. See
+  [browser-client.md](browser-client.md).
 - `src/api.ts` — the platform BFF client. All HTTP goes through
   `BaseApiClient.fetch` so per-server TLS settings apply in one place.
 - `src/http.ts` — HTTP transport and TLS trust resolution. See
@@ -94,16 +91,21 @@ plain HTTP.
 Versions come from the `simple-version` CI component (`base-version` is set in
 `.gitlab-ci.yml`), so they are not hand-edited in `package.json`.
 
-- **Every pipeline** builds and packages `patapsco-remote.vsix`.
-- **`main`** additionally publishes the `.vsix` to Harbor as an OCI artifact
+- **Every pipeline** builds and packages `patapsco-remote.vsix` and
+  `patapsco-remote-workspace.vsix` ([workspace-extension.md](workspace-extension.md)).
+- **`main`** additionally publishes both to Harbor as one OCI artifact
   under `patapsco.ai-libs/patapsco-remote`, which is what `scripts/install.sh`
   pulls from.
 - **Tags** enable two manual jobs, `publish:vscode-marketplace` and
-  `publish:open-vsx`.
+  `publish:open-vsx`. Each publishes the workspace extension first: the UI one
+  names it in its `extensionPack`.
 
-Marketplace publishing needs the CI/CD variables `VSCE_PAT` (Azure DevOps PAT
-for the `PatapscoAI` publisher, Marketplace > Manage scope) and `OVSX_PAT` (Open
-VSX token). Both should be masked and protected.
+The VS Code Marketplace job signs in as a Microsoft Entra ID app registration
+(`vsce publish --azure-credential`): the CI/CD variables `AZURE_TENANT_ID`,
+`AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` (a client secret of the app). The app
+is a Contributor on the `PatapscoAI` publisher, added under Members by its Azure
+DevOps profile id. Open VSX needs `OVSX_PAT` (an Open VSX token). Secrets are
+masked and protected, and so are release tags, or tag pipelines do not see them.
 
 Open VSX additionally requires the namespace to exist — a one-time step before
 the first publish:

@@ -19,8 +19,13 @@ Not a reimplementation — the same files:
 - The chat app is `assets/chat/chat.js`, unmodified, the extension's webview.
 - The config panel is rendered by `src/settingsHtml.ts`, the extension's
   template.
-- The ACP client, the zip-ties controller, the chat rendering and the settings
-  panel are the same `src/core/**` and `src/zipties/**` the extension calls.
+- The chat runs in the same `zip-ties-client host` the extension uses
+  ([zip-ties-client-backend.md](zip-ties-client-backend.md)): each browser tab
+  is a panel of it, under the window `web-relay`. The relay starts or reuses the
+  host with `--host-bin`, else `$ZTC_BIN`, else the binary `bin/manifest.json`
+  pins (cached under `<config-root>/bin`, or pulled), and hands it the
+  credentials from its store whenever they change.
+- The settings panel is the same `src/settingsHtml.ts` and credential store.
 
 The only new code is host glue: `src/web/`.
 
@@ -116,19 +121,22 @@ trust with everyone holding the URL.
 ## Troubleshooting a conversation
 
 The agent owns the conversation, so what it remembers is its own business. Run
-`just web --verbose` and read the ACP traffic: `initialize` reports what the
-agent offers, and `session/load` replays what it actually holds.
+the host with `ZIP_TIES_CLIENT_LOG=debug` and read the ACP traffic: `initialize`
+reports what the agent offers, and `session/load` replays what it actually
+holds.
 
 ## What the browser cannot do
 
 - **Connect a VS Code window.** The workspace-connect actions are hidden rather
   than shown broken.
 - **Native quick picks.** The extension's agent switcher becomes a refresh; the
-  agent list is already on screen. ACP permission prompts have no browser
-  surface yet, so `chat.acpPermissionPolicy: ask` behaves as `deny` here — the
-  refusal is stated in the transcript rather than being silent.
+  agent list is already on screen. ACP permission prompts and the host's
+  other questions for an editor (consent, confirmations, Open full output) have
+  no browser surface yet: permissions are refused, deletes are not confirmed,
+  and the rest is skipped.
 - **Resolve remote authorities.** Dev-pod and workspace connection is
   extension-only; the relay is the agent surfaces plus config.
 
 The relay chats through zip-ties exactly as the extension does; the server's
-agents, chats and grants are the same. It has no terminal of its own.
+agents, chats and grants are the same. It shares no folder (`editorAccess: off`)
+and has no terminal of its own.

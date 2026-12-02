@@ -335,6 +335,15 @@ describe('tlsOptionsFor', () => {
     }
   });
 
+  it('takes the CA as PEM text, so a host without the file never writes one', async () => {
+    const cert = '-----BEGIN CERTIFICATE-----\nQ0E=\n-----END CERTIFICATE-----';
+    const opts = await tlsOptionsFor({ caPem: cert });
+    expect(opts.rejectUnauthorized).toBeUndefined();
+    expect(opts.ca).toContain(cert);
+    expect(opts.ca!.length).toBe(tls.rootCertificates.length + 1);
+    await expect(tlsOptionsFor({ caPem: 'not a certificate' })).rejects.toThrow(/No PEM certificates/);
+  });
+
   it('lets insecure win over a CA path', async () => {
     await expect(
       tlsOptionsFor({ insecure: true, caCertPath: '/does/not/exist.pem' }),

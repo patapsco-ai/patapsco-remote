@@ -10,7 +10,7 @@ Both routes need network access to the internal GitLab and Harbor hosts.
 
 ## Install script
 
-Requires `code`, `curl` (or `wget`), and `jq` on your PATH.
+Requires `code`, `curl` (or `wget`), and `jq` on your PATH. It installs the VSIX of this machine's platform.
 
 ```bash
 curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash
@@ -30,6 +30,9 @@ curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsc
 curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsco-remote/-/raw/main/scripts/install.sh | bash -s -- --revision 869b9a9f
 ```
 
+A branch whose packaging differs from `main`'s (per-platform VSIXes arrived on `feature/ztc-backend`) needs that
+branch's script: replace `-/raw/main/` with `-/raw/<branch>/` in the URL.
+
 `--revision` reads the snapshot builds (`patapsco.ai-libs-snapshots/patapsco-remote`);
 `--snapshot --version <tag>` names any of their tags directly. A draft is always
 installed, whatever version is there; the last line names the build's commit.
@@ -42,19 +45,31 @@ curl -sSL https://gitlab.tools.basedweights.com/patapsco-ai-labs/clients/patapsc
 ```
 
 The script resolves the latest semver tag from Harbor, pulls the `.vsix` out of
-the OCI artifact, checks it against the `.sha256` published beside it, and hands
+the OCI artifact (this machine's platform entry), checks it against its own `.sha256`, and hands
 it to `code --install-extension`. It reads
 `HARBOR_USER`/`HARBOR_PASS` if the registry requires authentication, and
 supports `--debug` and `--yes`.
 
 ## Manual
 
-Download the `.vsix` from [Harbor](https://harbor.tools.basedweights.com) under
-`patapsco.ai-libs/patapsco-remote`, then:
+Download from [Harbor](https://harbor.tools.basedweights.com) under `patapsco.ai-libs/patapsco-remote` the
+`remote-<platform>.vsix` for your computer (`remote-darwin-arm64.vsix` on Apple silicon, `remote-linux-x64.vsix`,
+`remote-win32-x64.vsix`…) and `patapsco-remote-workspace.vsix`, then install them together:
 
 ```bash
-code --install-extension patapsco-remote.vsix
+code --install-extension patapsco-remote-workspace.vsix --install-extension remote-darwin-arm64.vsix
 ```
+
+A dev container or SSH host needs nothing more: the extension installs the workspace one there and copies the
+remote's zip-ties-client over from this computer. To give a remote its own copy instead (no copy over, or a remote this
+computer cannot serve), install the platform workspace VSIX in it, for example from `devcontainer.json`:
+
+```jsonc
+"postCreateCommand": "code --install-extension /workspaces/.vsix/remote-workspace-linux-arm64.vsix"
+```
+
+or, once published to the Marketplace, `"customizations": {"vscode": {"extensions": ["PatapscoAI.remote-workspace"]}}`,
+which fetches the container's platform build by itself.
 
 **Install it locally, not into a remote.** The extension registers a remote
 authority resolver, and VS Code requires those to run on the UI side, so it is
@@ -63,11 +78,10 @@ terminal inside a dev container or an SSH host targets that remote and is
 refused with *"declared to not run in this setup"*. Run it from a local
 terminal, or use the Extensions view's **Install Locally**.
 
-That placement is deliberate and costs nothing: a locally-installed extension
-drives a remote window fine. It reads and writes the window's files through
-`workspace.fs`, which proxies to the remote, and runs commands through the
-window's own terminal, which belongs to the remote — see
-[acp.md](acp.md#local-access-letting-the-agent-touch-this-machine).
+That placement is deliberate: a locally-installed extension drives a remote
+window fine. What an agent does in the window's files is served by
+zip-ties-client on the remote — see
+[zip-ties-client-backend.md](zip-ties-client-backend.md).
 
 ## Where builds come from
 

@@ -87,10 +87,32 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
   background: var(--vscode-button-background); color: var(--vscode-button-foreground);
 }
 .agent-chat-banner-btn:hover { background: var(--vscode-button-hoverBackground); }
+.agent-chat-offer { flex-wrap: wrap; }
+/* the first child of the transcript list: a real button, as the TUI draws it, seen only when scrolled to the top */
+.agent-chat-earlier { padding: 6px 0 10px; }
+.agent-chat-earlier button {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: inherit; font-size: 12px; cursor: pointer; padding: 5px 12px; border-radius: 4px;
+  border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-widget-border, rgba(128, 128, 128, 0.45))));
+  background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground);
+}
+.agent-chat-earlier button:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground); }
+.agent-chat-earlier button:disabled { opacity: 0.6; cursor: default; }
+.agent-chat-earlier .agent-chat-icon { width: 14px; height: 14px; }
+.agent-chat-banner-btn.quiet { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+.agent-chat-banner-btn.quiet:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .agent-chat-msg-assistant { align-self: stretch; }
 .agent-chat-msg-assistant > *:first-child { margin-top: 0; }
 .agent-chat-msg-assistant > *:last-child { margin-bottom: 0; }
-.agent-chat-msg-assistant pre { background: transparent; padding: 0; border-radius: 6px; overflow: hidden; }
+.agent-chat-msg-assistant pre { background: transparent; padding: 0; border-radius: 6px; overflow: hidden; position: relative; }
+.agent-chat-copy {
+  position: absolute; top: 4px; right: 4px; display: inline-flex; padding: 3px; border: none; border-radius: 4px; cursor: pointer;
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background)); color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  opacity: 0; transition: opacity 0.1s;
+}
+.agent-chat-msg-assistant pre:hover > .agent-chat-copy, .agent-chat-copy:focus-visible, .agent-chat-copy.done { opacity: 1; }
+.agent-chat-copy:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }
+@media (hover: none) { .agent-chat-copy { opacity: 1; } }
 .agent-chat-msg-assistant pre code.hljs { border-radius: 6px; }
 .agent-chat-msg-assistant pre code:not(.hljs) {
   display: block; background: var(--vscode-textCodeBlock-background, rgba(127,127,127,0.1));
@@ -163,6 +185,7 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
 .agent-chat-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .agent-chat-chip { display: flex; align-items: center; gap: 0.3rem; border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 0.15rem 0.3rem; max-width: 12rem; }
 .agent-chat-chip img, .agent-chat-chip video { width: 28px; height: 28px; object-fit: cover; border-radius: 3px; }
+.agent-chat-chip-preview { display: flex; padding: 0; border: none; background: none; cursor: zoom-in; }
 .agent-chat-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.85em; }
 .agent-chat-chip-remove { background: none; border: none; color: var(--vscode-foreground); cursor: pointer; opacity: 0.7; }
 .agent-chat-chip-remove:hover { opacity: 1; }
@@ -274,6 +297,8 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
 .agent-chat-clients ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-chat-clients span { color: var(--vscode-descriptionForeground); }
 .agent-chat-clients em { font-style: normal; color: var(--vscode-textLink-foreground); }
+.agent-chat-clients ul.agent-chat-client-folders { gap: 1px; margin: 1px 0 2px 12px; }
+.agent-chat-client-folders .agent-chat-codicon { width: 12px; height: 12px; vertical-align: -2px; opacity: .7; }
 .agent-chat-work { margin: 4px 0; }
 .agent-chat-work > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 12px; opacity: .85; list-style: none; }
 .agent-chat-work > summary::-webkit-details-marker { display: none; }
@@ -309,3 +334,66 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
   background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background)); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
   border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, rgba(128,128,128,.35))); box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0,0,0,.3)); }
 .agent-chat-tip[hidden] { display: none; }
+.agent-chat-queue { display: flex; align-items: flex-end; gap: 0.35rem; }
+.agent-chat-queue[hidden] { display: none; }
+.agent-chat-queue-items { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.agent-chat-queued { display: flex; align-items: center; gap: 0.3rem; padding: 0.15rem 0.2rem 0.15rem 0.5rem; border: 1px solid var(--vscode-panel-border); border-radius: 6px; }
+.agent-chat-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
+.agent-chat-queued-edit { flex: 1; min-width: 0; resize: none; font: inherit; color: inherit; background: var(--vscode-input-background); border: 1px solid var(--vscode-focusBorder); border-radius: 4px; padding: 0.1rem 0.3rem; }
+
+/* zip-ties 34 §5: a dot beside every item, its report on hover (web: zip-ties-ui chat.css .turn-dot) */
+.agent-chat-row { position: relative; padding-left: 15px; }
+.agent-chat-turn-user > .agent-chat-row { display: flex; flex-direction: column; align-items: flex-end; }
+.agent-chat-dot {
+  position: absolute; left: 0; top: 0.55rem; width: 9px; height: 9px; border-radius: 50%; cursor: default; outline: none;
+  --zt-lavender: #a78bfa; --zt-indigo: #6366f1;
+  background: color-mix(in srgb, var(--zt-lavender) 45%, transparent);
+}
+.agent-chat-dot::after { content: ""; position: absolute; inset: -6px; }
+.agent-chat-dot.is-ok { background: color-mix(in srgb, var(--vscode-testing-iconPassed, #22c55e) 55%, var(--vscode-descriptionForeground)); opacity: .8; }
+.agent-chat-dot.is-bad { background: color-mix(in srgb, var(--vscode-testing-iconFailed, #ef4444) 60%, var(--vscode-descriptionForeground)); opacity: .85; }
+.agent-chat-dot.is-live { background: var(--zt-indigo); animation: agent-chat-dot-pulse 1.2s ease-in-out infinite; }
+.agent-chat-dot.is-msg.is-live { background: var(--zt-lavender); }
+.agent-chat-dot.is-user { background: color-mix(in srgb, var(--vscode-textLink-foreground, #3b82f6) 50%, transparent); }
+@keyframes agent-chat-dot-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, #6366f1 55%, transparent); opacity: 1; } 50% { box-shadow: 0 0 0 5px transparent; opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .agent-chat-dot.is-live { animation: none; } }
+.agent-chat-work-body > .agent-chat-row { margin-left: -2px; }
+.agent-chat-pop {
+  position: fixed; z-index: 1000; pointer-events: none; display: flex; flex-direction: column; gap: 3px; min-width: 14rem; max-width: 20rem;
+  padding: 7px 9px; border-radius: 6px; font-size: 11px; line-height: 1.4;
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, transparent));
+  box-shadow: 0 6px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, .35));
+}
+.agent-chat-pop[hidden] { display: none; }
+.agent-chat-pop b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-chat-pop-row { display: grid; grid-template-columns: 5.5rem 1fr; gap: 6px; }
+.agent-chat-pop-row > span:last-child { overflow-wrap: anywhere; }
+.agent-chat-last { font-size: 0.78em; color: var(--vscode-descriptionForeground); margin: 0.3rem 0 0.1rem 15px; }
+
+.agent-chat-tabs {
+  display: flex; overflow-x: auto; scrollbar-width: thin; flex: none;
+  border-bottom: 1px solid var(--vscode-editorGroupHeader-tabsBorder, var(--vscode-panel-border));
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
+}
+.agent-chat-tab {
+  display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 5.5rem; max-width: 15rem; padding: 4px 4px 4px 8px; cursor: pointer;
+  font-size: 0.9em; color: var(--vscode-tab-inactiveForeground, var(--vscode-descriptionForeground));
+  border-right: 1px solid var(--vscode-tab-border, transparent); border-top: 1px solid transparent;
+}
+.agent-chat-tab:hover { background: var(--vscode-tab-hoverBackground, var(--vscode-list-hoverBackground)); }
+.agent-chat-tab.active {
+  color: var(--vscode-tab-activeForeground, var(--vscode-foreground));
+  background: var(--vscode-tab-activeBackground, var(--vscode-editor-background));
+  border-top-color: var(--vscode-tab-activeBorderTop, var(--vscode-focusBorder));
+}
+.agent-chat-tab-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: color-mix(in srgb, #a78bfa 45%, transparent); }
+.agent-chat-tab-dot.is-live { background: #6366f1; animation: agent-chat-dot-pulse 1.2s ease-in-out infinite; }
+/* the agent name wraps onto the clipped second line, whole, when it would squeeze the title below 5rem */
+.agent-chat-tab-label { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; height: 1.4em; line-height: 1.4em; overflow: hidden; }
+.agent-chat-tab-title { flex: 1 1 5rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-chat-tab-agent { flex: none; font-size: 0.85em; opacity: 0.7; max-width: 5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-chat-tab-close { flex: none; width: 16px; height: 16px; line-height: 15px; text-align: center; border-radius: 3px; visibility: hidden; }
+.agent-chat-tab.active .agent-chat-tab-close, .agent-chat-tab:hover .agent-chat-tab-close { visibility: visible; }
+.agent-chat-tab-close:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }

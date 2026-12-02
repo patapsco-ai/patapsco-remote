@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import WebSocket from 'ws';
 import { debug } from '../log.js';
 import type { ZipTiesClient } from './api.js';
+import { hostSocket, hostTransport, type HostDuplex } from './hostTransport.js';
 
 /**
  * The agent's own terminal, exactly where the web UI's Computer tab gets it (19 §8): the ticketed
@@ -20,7 +20,7 @@ export async function openAgentTerminal(
 class ZtPty implements vscode.Pseudoterminal {
   private readonly writeEmitter = new vscode.EventEmitter<string>();
   private readonly closeEmitter = new vscode.EventEmitter<number>();
-  private ws?: WebSocket;
+  private relay?: HostDuplex;
   private closed = false;
   private readonly decoder = new TextDecoder();
 
@@ -30,33 +30,28 @@ class ZtPty implements vscode.Pseudoterminal {
   constructor(private readonly api: ZipTiesClient, private readonly sessionId: string) {}
 
   async open(dim: vscode.TerminalDimensions): Promise<void> {
-    let sock: Awaited<ReturnType<ZipTiesClient['socket']>>;
+    const host = hostTransport();
+    if (!host) { this.fail('zip-ties-client is not running'); return; }
     try {
-      sock = await this.api.socket(`/sessions/${encodeURIComponent(this.sessionId)}/terminal`);
+      this.relay = await hostSocket(host, this.api.serverUrl, `/sessions/${encodeURIComponent(this.sessionId)}/terminal`);
     } catch (err) {
       this.fail(`could not reach the terminal: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
-    if (this.closed) return;
-    const ws = new WebSocket(sock.url, { headers: sock.headers, ...sock.tls });
-    this.ws = ws;
-    ws.on('open', () => this.resize(dim.columns, dim.rows));
-    ws.on('message', (data: WebSocket.RawData, isBinary: boolean) => {
-      if (isBinary) { this.writeEmitter.fire(this.decoder.decode(Buffer.from(data as Buffer), { stream: true })); return; }
-      const text = String(data);
+    if (this.closed) { this.relay.close(); return; }
+    this.relay.onMessage((data, binary) => {
+      if (binary) { this.writeEmitter.fire(this.decoder.decode(data as Buffer, { stream: true })); return; }
       let msg: { type?: string; message?: string } | undefined;
-      try { msg = JSON.parse(text) as { type?: string; message?: string }; } catch { return; }
+      try { msg = JSON.parse(String(data)) as { type?: string; message?: string }; } catch { return; }
       if (msg?.type === 'exit') this.done(0);
       else if (msg?.type === 'error') this.fail(msg.message || 'the terminal could not start');
     });
-    ws.on('close', (code, reason) => {
+    this.relay.onClose((code, reason) => {
       if (this.closed) return;
-      if (code !== 1000 && code !== 1005 && code !== 1006 && reason?.length) {
-        void vscode.window.showWarningMessage(`Agent terminal closed (${code}): ${String(reason)}`);
-      }
+      if (code !== 1000 && code !== 1005 && code !== 1006 && reason) void vscode.window.showWarningMessage(`Agent terminal closed (${code}): ${reason}`);
       this.done(code === 1000 ? 0 : 1);
     });
-    ws.on('error', (err) => this.fail(err.message));
+    this.resize(dim.columns, dim.rows);
   }
 
   setDimensions(dim: vscode.TerminalDimensions): void {
@@ -64,7 +59,7 @@ class ZtPty implements vscode.Pseudoterminal {
   }
 
   handleInput(data: string): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(Buffer.from(data, 'utf8'));
+    this.relay?.send(Buffer.from(data, 'utf8'));
   }
 
   close(): void {
@@ -72,9 +67,7 @@ class ZtPty implements vscode.Pseudoterminal {
   }
 
   private resize(cols: number, rows: number): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-    }
+    this.relay?.send(JSON.stringify({ type: 'resize', cols, rows }));
   }
 
   private fail(message: string): void {
@@ -86,7 +79,7 @@ class ZtPty implements vscode.Pseudoterminal {
   private done(code: number): void {
     if (this.closed) return;
     this.closed = true;
-    try { this.ws?.close(1000, 'closed'); } catch { /* already gone */ }
+    this.relay?.close();
     debug(`agent terminal ${this.sessionId} closed (${code})`);
     this.closeEmitter.fire(code);
   }

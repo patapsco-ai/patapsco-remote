@@ -20,21 +20,24 @@ import { DevPodClient, WorkspaceClient } from './api.js';
 import { SettingsViewProvider } from './settingsView.js';
 import { info, warn, debug } from './log.js';
 import { initLog } from './vscode/adapters/outputChannelLog.js';
-import { initLocalConsent, onBypassChanged, resetAgentPermissions } from './vscode/adapters/localConsent.js';
+import { initLocalConsent, resetAgentPermissions } from './vscode/adapters/localConsent.js';
+import { initWorkspaceExtension } from './vscode/adapters/workspaceExtension.js';
 import { applyResolverPlan, resolverPlan, showDiagnostics } from './proposedApi.js';
-import { AgentChatViewProvider, newZtChat, rememberChatsIn, notifyChatState, openAgentChatTab, openZtAgentTerminal, openZtArtifacts, openZtChat, openZtTerminal, openZtThread, refreshAgents } from './chatPanel.js';
+import { AgentChatViewProvider, newZtChat, openAgentChatTab, openZtAgentTerminal, openZtArtifacts, openZtChat, openZtTerminal, openZtThread } from './chatPanel.js';
 import { ProjectsTreeProvider, projectDocumentProvider } from './zipties/projects.js';
+import { activeHost, retryBackend, startBackend } from './backend/host.js';
 
 let statusBarItem: vscode.StatusBarItem;
 
 export function activate(context: vscode.ExtensionContext): void {
   initLocalConsent(context.workspaceState);
-  onBypassChanged(notifyChatState);
   const logChannel = initLog();
   context.subscriptions.push(logChannel);
+  initWorkspaceExtension(context);
   info('Activating Patapsco Remote extension');
 
   initCredentialStore(context);
+  startBackend(context);
 
   const plan = resolverPlan();
   if (plan === 'register') {
@@ -189,7 +192,6 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  rememberChatsIn(context.globalState);
   const chatProvider = new AgentChatViewProvider(context.extensionUri);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(AgentChatViewProvider.dockViewType, chatProvider, {
@@ -200,25 +202,21 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('patapscoRemote.openAgentChat', () => openAgentChatTab(context.extensionUri))
   );
 
-  void refreshAgents();
   context.subscriptions.push(
-    vscode.window.onDidChangeWindowState(() => { void refreshAgents(); })
-  );
-  context.subscriptions.push(
-    vscode.commands.registerCommand('patapscoRemote.refreshAgentChat', () => refreshAgents())
+    vscode.commands.registerCommand('patapscoRemote.refreshAgentChat', () => (activeHost() ? treeProvider.refresh() : retryBackend()))
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('patapscoRemote.zt.openThread', (item?: ZtAgentItem) => {
-      if (item instanceof ZtAgentItem) return openZtThread(item.serverUrl, item.serverHost, item.agent);
+      if (item instanceof ZtAgentItem) return openZtThread(item.serverUrl, item.agent);
     }),
     vscode.commands.registerCommand('patapscoRemote.zt.newChat', (item?: ZtAgentItem) => {
-      if (item instanceof ZtAgentItem) return newZtChat(item.serverUrl, item.serverHost, item.agent);
+      if (item instanceof ZtAgentItem) return newZtChat(item.serverUrl, item.agent);
     }),
     vscode.commands.registerCommand('patapscoRemote.zt.openChat', (item?: ZtChatItem) => {
       if (!(item instanceof ZtChatItem)) return;
       const dep = item.agent ?? { id: item.chat.target?.deployment_id || '', name: item.chat.target?.agent || 'agent', entry_id: '', status: 'gone' };
-      return openZtChat(item.serverUrl, item.serverHost, dep, item.chat.id);
+      return openZtChat(item.serverUrl, dep, item.chat.id);
     }),
     vscode.commands.registerCommand('patapscoRemote.zt.openGroup', (item?: ZtGroupItem | ZtCollabItem) => {
       if (item instanceof ZtGroupItem) {
@@ -244,7 +242,6 @@ export function activate(context: vscode.ExtensionContext): void {
   if (pollSeconds && pollSeconds > 0) {
     const timer = setInterval(() => {
       void treeProvider.poll();
-      void refreshAgents();
     }, pollSeconds * 1000);
     context.subscriptions.push({ dispose: () => clearInterval(timer) });
     debug(`Status polling every ${pollSeconds}s`);

@@ -86,8 +86,10 @@ it and forwards the ticket. A credential never rides a URL.
 A socket lives as long as the credential behind its ticket. Through the platform
 that is the module's five-minute identity, so zip-ties asks a minute ahead
 (`{"type": "credential"}` on the feed, `_zipties/credential` on a chat) and the
-extension presents a fresh ticket on the open socket (`{"type": "refresh"}`,
-`_zipties/refresh {ticket}`) instead of reconnecting.
+zip-ties-client host presents a fresh ticket on the open socket (`{"type": "refresh"}`,
+`_zipties/refresh {ticket}`) instead of reconnecting. Every socket here is the
+host's ([zip-ties-client-backend.md](zip-ties-client-backend.md)); the extension
+only hands it the credential.
 
 ## What the tree shows
 
@@ -114,7 +116,9 @@ dock and any room view, pinged every 30s (the gateway drops a silent socket at
 
 ## Chat
 
-A zip-ties agent appears in the chat dock. Underneath: **one socket is one session**. A new chat opens
+A zip-ties agent appears in the chat dock. The zip-ties-client host runs the chat
+(`src/host/chat/` in zip-ties-client) and the panel shows what it projects;
+what follows is what it does. Underneath: **one socket is one session**. A new chat opens
 `WS /api/v1/deployments/{id}/acp` and sends `initialize` then `session/new`;
 the `sessionId` that comes back is the zip-ties session id. Reopening a
 listed chat opens `WS /api/v1/sessions/{id}/acp`, which resumes a closed or
@@ -129,8 +133,8 @@ follows depends on `resumed`:
 - `false`: the client handshakes as usual (the gateway may answer from a warm
   pool).
 - `true`: `_zipties/replay {seq, direction, ts, message}` frames carry the
-  transcript, ended by `_zipties/replay_done`. `foldReplay`
-  (`src/core/zipties/replay.ts`) folds them into user/assistant messages: a
+  transcript, ended by `_zipties/replay_done`. The replay is folded into
+  user/assistant messages: a
   north `session/prompt` is a user turn, `session/update`s stream into the
   assistant turn through the same folder the live path uses, a reply to the
   prompt's id ends it. The greeting carries `protocolVersion` and
@@ -150,6 +154,12 @@ The other gateway frames:
 | `_zipties/resolved {toolCallId, requestId, by}` | another window answered a permission request or a question first: this window's open prompt is dropped unanswered, and a notice says so |
 | `_zipties/clients {event, clients[]}` | the roster of attached windows changed (`id`, `name`, `workspace`, `person`, `capabilities`); kept on the chat state |
 | `_zipties/auto_approved` | a notice |
+
+While a turn runs, typed text is queued, not a Stop: `POST /api/v1/sessions/{id}/messages {text, queue: true}`.
+The gateway keeps it and sends the whole queue as one prompt when the turn ends; the prompt's
+`_meta["zip-ties/queued"]` ids leave the stack over the composer. Each item is edited (`PATCH …/messages/{mid}`) or
+removed (`DELETE`) in place, and the button beside the stack sends it now (`POST …/queue/send`, which cuts the turn).
+A Stop alone keeps the queue. An empty box during a turn is Stop; files are never queued.
 
 Close codes decide what happens next. `4401`/`4403`/`4404`/`4409`, and a
 `1000` whose reason says the session ended (`south_closed`, `closed`,
@@ -210,6 +220,15 @@ gateway notices (`_meta["zip-ties/notices"]`) are one quiet line, and a message
 from another window or person carries its byline (`zip-ties/client`,
 `zip-ties/from`).
 
+Every item has a dot in the left margin, as in the app: lavender for the agent's
+words and thinking, muted green or red for a finished or failed tool call,
+pulsing while live, blue for a person's message. Resting on a dot for half a
+second (or with Alt held) shows its report: started, last update, how long it
+took, and the item's details. Times come from the transcript rows' `ts` on a
+replay and from the arrival of each update live; text has none of its own and
+runs from the item before it to the item after it. The last item says when the
+chat last moved.
+
 ## Artifacts
 
 The toolbar's files button lists a conversation's artifacts
@@ -252,11 +271,10 @@ covers it, and `deny` does not swallow it either.
 
 After an allow, the sub-agent's `fs/read_text_file`, `fs/write_text_file` and
 `terminal/*` requests arrive on the root session with gateway-minted ids
-(`zt-north-…`), exactly like the agent's own. The existing local-access
-handlers serve them, behind the same per-capability prompts and workspace
-bounds (`src/core/acp/delegation.test.ts` proves the sequence). What this
-window advertises at `initialize` — and so what a lease can hand over — is
-still `chat.editorAccess`.
+(`zt-north-…`), exactly like the agent's own. The host serves them behind the
+same per-capability prompts and workspace bounds. What this window advertises
+at `initialize` — and so what a lease can hand over — is still
+`chat.editorAccess`.
 
 ## Groups and collaborations
 
@@ -302,42 +320,19 @@ Checked against `patapsco-ai-platform` `feature/zip-ties-embed` (798a445d) and
 
 ## Testing against a real gateway
 
-`just zt-live [python]` runs `src/zipties/live.test.ts`: it starts a zip-ties
-gateway from a checkout (`test/zipties/gateway.py`: temp data dir, API keys,
-the echo agent, a fake LLM upstream, the platform's JWT trusted) and a stand-in
-for the platform's module in front of it (`/zip-ties` prefix, platform token in,
-minted identity upstream, sockets keep only the ticket). It lists agents, keeps
-them live over the feed, chats, reattaches with replay, does both through the
-stand-in, puts two windows on one chat (shared turns and first-answer
-permissions on a multi-attach gateway; read-only without a loop on an older
-one), and checks a proxy that drops close codes: a lost socket reattaches, an
-ended session does not. `python` is the checkout's interpreter (default
-`$ZT_PYTHON`, else `/opt/venv/bin/python`).
-
-For a real server (a dev gateway, or a platform in front of one):
-
-```bash
-ZT_LIVE_SERVER=http://127.0.0.1:8400 \
-ZT_LIVE_TOKEN=zt_api_… ZT_LIVE_AGENT=dep_… \
-  npx vitest run src/zipties/real-live.test.ts
-```
-
-It discovers the server, lists agents, follows the deployments feed, prompts a
-real agent, and replays the chat on reattach. A server whose deployed build
-predates discovery can be reached by naming the API explicitly
-(`ZT_LIVE_API=/zip-ties/api/v1 ZT_LIVE_VIA=platform`); `ZT_LIVE_INSECURE=1`
-trusts a staging/self-signed certificate. Both tests skip without their env.
+`just zt-live [python]` runs `src/backend/host.zt.live.test.ts`: a zip-ties
+gateway from a checkout (`test/zipties/gateway.py`: temp data dir, API keys, the
+echo agent, a fake LLM upstream) and `zip-ties-client host` (`ZTC_BIN`), driven
+over the panel's wire: the agent is listed, a chat streams its answer, and a
+panel reattached after the editor's connection dropped finds the chat still
+open. The chat engine's own tests are in zip-ties-client (`cargo test`).
 
 `src/zipties/platform-signin.live.test.ts` signs in to a real platform the way
 Settings does (URL, browser consent driven by Playwright) with
-`ZT_PLATFORM_URL`, `ZT_PLATFORM_USER`, `ZT_PLATFORM_PASS`; `ZT_PLATFORM_SOAK=1`
-then holds the feed open past the platform's identity lifetime and fails on a
-drop, and `ZT_PLATFORM_CHAT=1` asks every ready agent for a one-word answer
-(a session only on the send, none on reopening; it spends tokens).
+`ZT_PLATFORM_URL`, `ZT_PLATFORM_USER`, `ZT_PLATFORM_PASS`.
 
 `just ui-zt [python]` drives the relay against the same local gateway in
-Chromium: picking the agent creates nothing, a run of tool calls folds, the chat
-comes back from the recent list without creating another.
+Chromium, through the host (`ZTC_BIN`).
 
 ## Not done here
 
@@ -349,6 +344,12 @@ comes back from the recent list without creating another.
   deployments, not a per-workspace agent list.
 - Creating, approving and denying collaboration requests, and adding or
   removing room members, is in the app.
-- A chat that is streaming when you switch away keeps its socket until the
-  turn ends; a chat you switch away from at rest is closed and reattached (with
-  a replay) when you return.
+- Every conversation opened in a window stays connected in the host, and serves
+  the window's folder when it is shared, until it is closed: switching chats or
+  agents closes nothing, and neither does the window sleeping or reloading. With
+  two or more open they are tabs below the agent picker (a pulsing dot while the
+  agent works, its name when the tabs span agents); picking a chat from history
+  or starting a new one opens another tab, and a tab's × closes that chat. The
+  tabs are remembered, and reopen connected after a reload.
+- Lending this window's folder to a huddle (zip-ties 22 §22) waits for the host
+  to do it; the room view shows no editor to lend.

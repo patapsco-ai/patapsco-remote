@@ -1,8 +1,8 @@
 {
   "name": "remote",
   "displayName": "Patapsco Remote - Dev Pods & Agents",
-  "description": "Remote development in Kubernetes pods via Patapsco AI Platform",
-  "version": "0.2.0",
+  "description": "Chat with Zip Ties coding agents and lend them one or more of your workspaces, so one agent works across repositories. Also connects VS Code to Patapsco AI Platform dev pods.",
+  "version": "0.2.1",
   "publisher": "PatapscoAI",
   "license": "Apache-2.0",
   "icon": "assets/icon.png",
@@ -22,6 +22,9 @@
   "main": "./out/extension.js",
   "extensionKind": [
     "ui"
+  ],
+  "extensionPack": [
+    "PatapscoAI.remote-workspace"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -117,6 +120,16 @@
         "title": "Reset Agent Permissions for Local Access",
         "category": "Patapsco Remote",
         "icon": "$(shield)"
+      },
+      {
+        "command": "patapscoRemote.backend.setRegistryCredentials",
+        "title": "Set Registry Credentials for zip-ties-client",
+        "category": "Patapsco Remote"
+      },
+      {
+        "command": "patapscoRemote.backend.retry",
+        "title": "Start zip-ties-client Again",
+        "category": "Patapsco Remote"
       },
       {
         "command": "patapscoRemote.zt.openThread",
@@ -398,6 +411,21 @@
           "default": "",
           "markdownDescription": "Working directory sent with `session/new` and the ACP reattach. Empty means this window's first workspace folder, which is what ACP means by `cwd` and what makes the agent's editor tools resolve relative paths against the files you are looking at. Set it to pin a path instead — `/workspace` sends the agent's own pod directory, which hermes also uses as the working directory for its pod-side tools."
         },
+        "patapscoRemote.backend.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "A `zip-ties-client` binary to run as is, for a local window (a build of your own). Not checked against the extension's manifest."
+        },
+        "patapscoRemote.backend.directory": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "An offline drop of `zip-ties-client` binaries laid out `<os>-<arch>/zip-ties-client[.exe]` (`darwin-arm64`, `linux-x64`, …), a path or a `file://` URL. Each is checked against the extension's `bin/manifest.json`."
+        },
+        "patapscoRemote.backend.registry": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Pull `zip-ties-client` from this `<registry>/<repository>` (a mirror) instead of where the extension's `bin/manifest.json` says it was published. The tag stays the manifest's, and every binary is checked against it. Credentials for a private registry: **Patapsco Remote: Set Registry Credentials for zip-ties-client**."
+        },
         "patapscoRemote.chat.editorAccess": {
           "type": "string",
           "enum": [
@@ -437,7 +465,7 @@
     "typecheck": "tsc -p ./ --noEmit",
     "bundle": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
     "copy-assets": "cp node_modules/@vscode/codicons/dist/codicon.css node_modules/@vscode/codicons/dist/codicon.ttf out/",
-    "build": "npm run typecheck && npm run bundle && npm run copy-assets",
+    "build": "npm run typecheck && npm run bundle && npm run bundle:workspace && npm run copy-assets",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src",
@@ -448,7 +476,8 @@
     "web": "npm run bundle:web && npm run copy-assets && node out/web/cli.js --verbose",
     "comments": "python3 scripts/check_comments.py",
     "test:ui": "npm run bundle:web && npm run copy-assets && node test/ui/smoke.mjs",
-    "test:ui:zt": "npm run bundle:web && npm run copy-assets && node test/ui/zipties.mjs"
+    "test:ui:zt": "npm run bundle:web && npm run copy-assets && node test/ui/zipties.mjs",
+    "bundle:workspace": "esbuild src/workspace/extension.ts --bundle --outfile=workspace/out/extension.js --external:vscode --format=cjs --platform=node --sourcemap"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

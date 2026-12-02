@@ -1,7 +1,7 @@
-import type { Credential } from '../credentials.js';
-import { httpFetch, tlsOptionsFor, type HttpInit, type HttpResponse, type TlsOptions } from '../http.js';
+import type { HttpInit, HttpResponse } from '../http.js';
 import { debug } from '../log.js';
-import { apiUrl, type ZtEndpoint, type ZtVia } from '../core/zipties/discovery.js';
+import type { ZtEndpoint, ZtVia } from '../core/zipties/discovery.js';
+import { hostFetch, hostTransport } from './hostTransport.js';
 
 export interface ZtPrincipal {
   id: string;
@@ -139,24 +139,6 @@ export interface ZtCollab {
   decided_at?: string | null;
 }
 
-export interface ZtEditorLease {
-  root_session_id?: string;
-  worker_session_id?: string;
-  role?: string;
-  verbs?: string[];
-  reason?: string;
-  expires_in_s?: number;
-}
-
-/** What a client attached to a chat says it is (`_zipties/clients`, zip-ties 45 §4). */
-export interface ZtClientRosterEntry {
-  id: number;
-  name: string;
-  workspace?: string | null;
-  person?: { id?: string; name?: string } | null;
-  capabilities?: Record<string, unknown>;
-}
-
 export interface ZtArtifact {
   id: string;
   session_id: string;
@@ -227,17 +209,11 @@ export class ZipTiesError extends Error {
   }
 }
 
-export interface ZtSocket {
-  url: string;
-  headers: Record<string, string>;
-  tls: TlsOptions;
-}
-
 export class ZipTiesClient {
   readonly baseUrl: string;
   readonly via: ZtVia;
 
-  constructor(readonly serverUrl: string, readonly credential: Credential, readonly endpoint: ZtEndpoint) {
+  constructor(readonly serverUrl: string, readonly endpoint: ZtEndpoint) {
     this.baseUrl = endpoint.server + endpoint.api;
     this.via = endpoint.via;
   }
@@ -247,41 +223,14 @@ export class ZipTiesClient {
   }
 
   get key(): string {
-    return `${this.baseUrl}\t${this.credential.token}`;
-  }
-
-  authHeaders(): Record<string, string> {
-    const h: Record<string, string> = { Authorization: `Bearer ${this.credential.token}` };
-    if (this.via === 'platform') h['X-PatapscoAI-Token'] = this.credential.token;
-    return h;
-  }
-
-  wsUrl(path: string): string {
-    return `${this.baseUrl.replace(/^http/, 'ws')}${path}`;
-  }
-
-  /**
-   * A socket presents a one-time ticket (zip-ties 14 §2b). Through the platform the upgrade also carries the
-   * platform credential: the BFF authenticates it, drops it, and forwards the ticket.
-   */
-  async socket(path: string): Promise<ZtSocket> {
-    const { ticket } = await this.wsTicket();
-    const sep = path.includes('?') ? '&' : '?';
-    return {
-      url: this.wsUrl(`${path}${sep}ticket=${encodeURIComponent(ticket)}`),
-      headers: this.via === 'platform' ? this.authHeaders() : {},
-      tls: await tlsOptionsFor(this.credential),
-    };
+    return this.serverUrl.replace(/\/+$/, '');
   }
 
   private fetch(path: string, init: HttpInit = {}): Promise<HttpResponse> {
     debug(`${init.method ?? 'GET'} ${this.baseUrl}${path}`);
-    return httpFetch(apiUrl(this.endpoint, path), {
-      ...init,
-      headers: { ...this.authHeaders(), ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) },
-      insecure: this.credential.insecure,
-      caCertPath: this.credential.caCertPath,
-    });
+    const host = hostTransport();
+    if (!host) return Promise.reject(new ZipTiesError(503, 'zip-ties-client is not running'));
+    return hostFetch(host, this.serverUrl, path, init);
   }
 
   private async json<T>(path: string, init: HttpInit = {}): Promise<T> {
@@ -310,13 +259,6 @@ export class ZipTiesClient {
     return this.json(`/sessions/${encodeURIComponent(id)}`);
   }
 
-  /** The last `limit` rows of a chat's transcript, oldest first: what a reattach would replay, without attaching. */
-  async transcript(id: string, limit = 2000): Promise<Array<{ seq: number; direction: string; ts?: string; payload: Record<string, unknown> }>> {
-    const rows = await this.json<Array<{ seq: number; direction: string; ts?: string; payload: Record<string, unknown> }>>(
-      `/sessions/${encodeURIComponent(id)}/transcript?latest=1&limit=${limit}`);
-    return rows.sort((a, b) => a.seq - b.seq);
-  }
-
   thread(deploymentId: string): Promise<ZtThread> {
     return this.json(`/agents/${encodeURIComponent(deploymentId)}/thread`);
   }
@@ -343,15 +285,6 @@ export class ZipTiesClient {
     });
   }
 
-  /** zip-ties 16 §10: the bytes of a file the gateway asked this window for, to the slot it named (`/api/v1/files/<id>`). */
-  async putFile(apiPath: string, headers: Record<string, string>, body: Uint8Array): Promise<boolean> {
-    if (!apiPath.startsWith('/api/v1/')) return false;
-    const resp = await this.fetch(apiPath.slice('/api/v1'.length), {
-      method: 'PUT', body, headers: { ...headers, 'Content-Type': 'application/octet-stream' },
-    });
-    return resp.ok;
-  }
-
   /** A file for the room's next post: kept with the room, posted by its id. */
   uploadGroupAttachment(id: string, name: string, mime: string, data: Uint8Array): Promise<{ id: string }> {
     return this.json(`/groups/${encodeURIComponent(id)}/attachments`, {
@@ -362,34 +295,6 @@ export class ZipTiesClient {
 
   collabs(): Promise<ZtCollab[]> {
     return this.json('/collabs');
-  }
-
-  people(): Promise<Array<{ id: string; display_name?: string }>> {
-    return this.json('/people');
-  }
-
-  editorLease(sessionId: string): Promise<{ lease?: ZtEditorLease | null }> {
-    return this.json(`/sessions/${encodeURIComponent(sessionId)}/editor`);
-  }
-
-  revokeEditor(sessionId: string): Promise<unknown> {
-    return this.json(`/sessions/${encodeURIComponent(sessionId)}/editor/revoke`, { method: 'POST', body: '{}' });
-  }
-
-  closeSession(sessionId: string): Promise<unknown> {
-    return this.json(`/sessions/${encodeURIComponent(sessionId)}/close`, { method: 'POST', body: '{}' });
-  }
-
-  renameSession(sessionId: string, title: string): Promise<unknown> {
-    return this.json(`/sessions/${encodeURIComponent(sessionId)}/meta`, { method: 'PATCH', body: JSON.stringify({ title }) });
-  }
-
-  trashSession(sessionId: string): Promise<unknown> {
-    return this.json(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
-  }
-
-  wsTicket(): Promise<{ ticket: string; expires_in: number }> {
-    return this.json('/ws/ticket', { method: 'POST', body: '{}' });
   }
 
   artifacts(sessionId: string): Promise<ZtArtifact[]> {

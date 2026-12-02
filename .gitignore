@@ -6,3 +6,6 @@ node_modules/
 
 ext/
 __pycache__/
+workspace/out/
+bin/
+dist/

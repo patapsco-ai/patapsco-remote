@@ -21,6 +21,20 @@ class SecretStorageBackend implements SecretBackend {
 }
 
 let store: CredentialStore | undefined;
+const listeners = new Set<() => void>();
+
+/** Any add, edit, delete or import: the zip-ties-client host is handed the new list. The web relay shares this file,
+ *  so no runtime `vscode` here. */
+export function onCredentialsChanged(cb: () => void): { dispose(): void } {
+  listeners.add(cb);
+  return { dispose: () => { listeners.delete(cb); } };
+}
+
+async function changes<T>(p: Promise<T>): Promise<T> {
+  const v = await p;
+  for (const cb of listeners) cb();
+  return v;
+}
 
 export function initCredentialStore(context: vscode.ExtensionContext): void {
   store = new CredentialStore(new SecretStorageBackend(context.secrets), coreLogger);
@@ -50,7 +64,7 @@ export async function getServerUrls(): Promise<string[]> {
 }
 
 export async function addCredential(cred: Credential): Promise<void> {
-  return getStore().add(cred);
+  return changes(getStore().add(cred));
 }
 
 export async function isServerInsecure(serverUrlOrHost: string): Promise<boolean> {
@@ -62,31 +76,31 @@ export async function serverCaCertPath(serverUrlOrHost: string): Promise<string 
 }
 
 export async function setServerInsecure(serverUrlOrHost: string, insecure: boolean): Promise<boolean> {
-  return getStore().setInsecure(serverUrlOrHost, insecure);
+  return changes(getStore().setInsecure(serverUrlOrHost, insecure));
 }
 
 export async function setServerCaCertPath(serverUrlOrHost: string, caCertPath: string): Promise<boolean> {
-  return getStore().setCaCertPath(serverUrlOrHost, caCertPath);
+  return changes(getStore().setCaCertPath(serverUrlOrHost, caCertPath));
 }
 
 export async function setServerZtPath(serverUrlOrHost: string, ztPath: string): Promise<boolean> {
   if (ztPath.trim() && normalizeZtPath(ztPath) === undefined) return false;
-  await getStore().setZtPath(serverUrlOrHost, ztPath);
+  await changes(getStore().setZtPath(serverUrlOrHost, ztPath));
   return true;
 }
 
 export async function updateCredential(index: number, cred: Credential): Promise<void> {
-  return getStore().update(index, cred);
+  return changes(getStore().update(index, cred));
 }
 
 export async function deleteCredential(index: number): Promise<void> {
-  return getStore().delete(index);
+  return changes(getStore().delete(index));
 }
 
 export async function forgetAgent(serverHost: string): Promise<boolean> {
-  return getStore().forgetAgent(serverHost);
+  return changes(getStore().forgetAgent(serverHost));
 }
 
 export async function importCredentials(lines: string): Promise<number> {
-  return getStore().import(lines);
+  return changes(getStore().import(lines));
 }

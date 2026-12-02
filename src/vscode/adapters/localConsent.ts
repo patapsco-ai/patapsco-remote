@@ -1,13 +1,12 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { ConsentGate, ConsentRequest, LocalCapability } from '../../core/acp/localAccess.js';
+import { preapproved, type ConsentPolicy, type ConsentRequest, type Grants, type LocalCapability } from '../../core/consent.js';
+import { toUri, workspaceRoots } from './localAccess.js';
 
 const ALWAYS_KEY = 'patapscoRemote.localAccess.always';
 const BYPASS_KEY = 'patapscoRemote.localAccess.bypass';
 const DETACHED_KEY = 'patapscoRemote.localAccess.detached';
 const PROPOSED_SCHEME = 'patapsco-acp-proposed';
-
-type Grants = Record<string, Partial<Record<LocalCapability, boolean>>>;
 
 const forThisSession = new Set<string>();
 const proposed = new Map<string, string>();
@@ -38,11 +37,8 @@ function bypassSlot(scope: BypassScope, id: string): string {
   return `${scope}:${id}`;
 }
 
-/** An agent-wide bypass covers every chat; a session one covers only that chat. */
-export function isBypassed(agentKey: string, sessionId?: string): boolean {
-  const all = bypasses();
-  return all[bypassSlot('agent', agentKey)] === true
-    || (!!sessionId && all[bypassSlot('session', sessionId)] === true);
+export function consentPolicy(): ConsentPolicy {
+  return { bypass: bypasses(), grants: grants(), window: [...forThisSession] };
 }
 
 export function bypassState(): Record<string, boolean> {
@@ -54,7 +50,16 @@ export async function setBypass(scope: BypassScope, id: string, on: boolean): Pr
   if (on) next[bypassSlot(scope, id)] = true;
   else delete next[bypassSlot(scope, id)];
   await store?.update(BYPASS_KEY, next);
+  announce();
+}
+
+function announce(): void {
   for (const cb of announcers) cb();
+}
+
+/** Agents this window's folder is not shared with (sharing is on unless switched off). */
+export function detachedAgents(): string[] {
+  return store?.get<string[]>(DETACHED_KEY, []) ?? [];
 }
 
 export function isWorkspaceShared(agentKey: string): boolean {
@@ -64,6 +69,7 @@ export function isWorkspaceShared(agentKey: string): boolean {
 export async function setWorkspaceShared(agentKey: string, shared: boolean): Promise<void> {
   const rest = (store?.get<string[]>(DETACHED_KEY, []) ?? []).filter((k) => k !== agentKey);
   await store?.update(DETACHED_KEY, shared ? rest : [...rest, agentKey]);
+  announce();
 }
 
 function registerProposedProvider(): void {
@@ -104,31 +110,24 @@ async function showDiff(absolutePath: string, content: string): Promise<void> {
   const right = vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: absolutePath });
   await vscode.commands.executeCommand(
     'vscode.diff',
-    vscode.Uri.file(absolutePath),
+    toUri(workspaceRoots(), absolutePath),
     right,
     `${path.basename(absolutePath)} — proposed by the agent`,
     { preview: true, preserveFocus: false },
   );
 }
 
-/**
- * The gate for every local action: hermes sends no `session/request_permission`
- * for its editor tools, so nothing else asks.
- */
-export class WorkspaceConsent implements ConsentGate {
+export class WorkspaceConsent {
   constructor(
     private readonly agentKey: string,
     private readonly agentLabel: string,
     private readonly roots: string[],
-    // Resolved per call: one connection is shared by every chat with this agent.
     private readonly activeSessionId: () => string | undefined,
   ) {}
 
   async ask(req: ConsentRequest): Promise<boolean> {
-    if (isBypassed(this.agentKey, this.activeSessionId())) return true;
+    if (preapproved(consentPolicy(), this.agentKey, this.activeSessionId(), req.capability)) return true;
     const slot = `${this.agentKey}::${req.capability}`;
-    if (forThisSession.has(slot)) return true;
-    if (grants()[this.agentKey]?.[req.capability]) return true;
 
     const canDiff = req.capability === 'write' && !!req.path;
     const chat = this.activeSessionId();
@@ -153,7 +152,7 @@ export class WorkspaceConsent implements ConsentGate {
       );
       switch (choice) {
         case 'Allow once': return true;
-        case 'Allow this session': forThisSession.add(slot); return true;
+        case 'Allow this session': forThisSession.add(slot); announce(); return true;
         case ALWAYS[req.capability]: await this.remember(req.capability); return true;
         case 'Bypass permissions': await setBypass('session', chat!, true); return true;
         case 'Show diff…': await showDiff(req.path!, req.content ?? ''); continue;
@@ -166,6 +165,7 @@ export class WorkspaceConsent implements ConsentGate {
     const next = { ...grants() };
     next[this.agentKey] = { ...next[this.agentKey], [capability]: true };
     await store?.update(ALWAYS_KEY, next);
+    announce();
   }
 }
 
@@ -174,5 +174,6 @@ export async function resetAgentPermissions(): Promise<number> {
   forThisSession.clear();
   await store?.update(ALWAYS_KEY, undefined);
   await store?.update(BYPASS_KEY, undefined);
+  announce();
   return remembered;
 }

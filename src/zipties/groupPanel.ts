@@ -5,9 +5,6 @@ import { showArtifact } from './artifactsPanel.js';
 import { feedFor } from './feed.js';
 import { groupHtml } from './groupHtml.js';
 import { reachZipTies } from './resolve.js';
-import { RoomEditorLink, type RoomEditorEntry } from './roomEditor.js';
-import { buildLocalAccess, localRoots, servesLocalAccess } from '../vscode/adapters/localAccess.js';
-import { bypassState, isWorkspaceShared, onBypassChanged, setBypass, setWorkspaceShared } from '../vscode/adapters/localConsent.js';
 
 const panels = new Map<string, { panel: vscode.WebviewPanel; view: GroupView }>();
 
@@ -32,7 +29,7 @@ export async function openGroupPanel(extensionUri: vscode.Uri, serverUrl: string
     vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
   );
-  const view = new GroupView(api, groupId, panel, extensionUri, serverHost);
+  const view = new GroupView(api, groupId, panel, extensionUri);
   panels.set(key, { panel, view });
   panel.onDidDispose(() => { panels.delete(key); view.dispose(); });
   await view.start();
@@ -49,7 +46,7 @@ interface Outbound {
   files: ZtGroupFile[];
   error?: string;
   me?: string;
-  editors: Array<RoomEditorEntry & { mine?: boolean }>;
+    editors: never[];
   local: { available: boolean; shared: boolean; folder: string; ask: 'ask' | 'room' };
 }
 
@@ -66,8 +63,6 @@ interface Inbound {
   content?: Record<string, unknown>;
   artifact?: ZtArtifact;
   files?: Array<{ name: string; mime: string; b64: string }>;
-  on?: boolean;
-  mode?: string;
 }
 
 class GroupView {
@@ -79,35 +74,14 @@ class GroupView {
   private me?: string;
   private unsubscribes: Array<() => void> = [];
   private readonly disposables: vscode.Disposable[] = [];
-  private readonly link: RoomEditorLink;
 
   constructor(
     private readonly api: ZipTiesClient,
     private readonly rootId: string,
     private readonly panel: vscode.WebviewPanel,
     private readonly extensionUri: vscode.Uri,
-    private readonly serverHost: string,
   ) {
     this.current = rootId;
-    this.link = new RoomEditorLink(api, rootId, () => ({
-      cwd: localRoots()[0] || '/workspace',
-      windowId: vscode.env.sessionId,
-      localAccess: this.lends()
-        ? buildLocalAccess(this.key, `the huddle ${this.group?.name ?? ''}`.trim(), { serverHost }, () => undefined)
-        : undefined,
-    }), () => void this.push());
-  }
-
-  private get key(): string {
-    return `room:${this.serverHost}/${this.rootId}`;
-  }
-
-  private available(): boolean {
-    return this.link?.supported !== false && servesLocalAccess({ serverHost: this.serverHost });
-  }
-
-  private lends(): boolean {
-    return this.available() && isWorkspaceShared(this.key);
   }
 
   async start(): Promise<void> {
@@ -126,12 +100,7 @@ class GroupView {
       if (msg.type === 'stop') { void this.stop(msg.handle); return; }
       if (msg.type === 'release') { void this.release(); return; }
       if (msg.type === 'openArtifact' && msg.artifact) { showArtifact(this.extensionUri, this.api, msg.artifact); return; }
-      if (msg.type === 'shareWorkspace') { void setWorkspaceShared(this.key, msg.on === true).then(() => { this.link.restart(); void this.push(); }); return; }
-      if (msg.type === 'setAsk') { void setBypass('agent', this.key, msg.mode === 'room'); return; }
     }));
-    const off = onBypassChanged(() => void this.push());
-    this.disposables.push({ dispose: () => { off(); } });
-    this.link.start();
     void this.api.whoami().then((p) => { this.me = p.id; }).catch(() => undefined);
     await this.load();
     this.follow();
@@ -241,16 +210,12 @@ class GroupView {
   }
 
   private push(error?: string): Thenable<boolean> {
-    const roots = localRoots();
-    const editors = this.link.clients.map((c) => ({ ...c, mine: c.person?.id === this.me && !!c.workspace && roots.includes(c.workspace) && this.lends() }));
-    const folder = roots.length > 1 ? `${roots.length} folders` : roots[0]?.split(/[\\/]/).filter(Boolean).pop() ?? '';
-    const local = { available: this.available(), shared: this.lends(), folder, ask: bypassState()[`agent:${this.key}`] ? 'room' as const : 'ask' as const };
-    const out: Outbound = { type: 'room', group: this.group, threads: this.threads, root: this.rootId, current: this.current, rows: this.rows, files: this.files, error, me: this.me, editors, local };
+    const local = { available: false, shared: false, folder: '', ask: 'ask' as const };
+    const out: Outbound = { type: 'room', group: this.group, threads: this.threads, root: this.rootId, current: this.current, rows: this.rows, files: this.files, error, me: this.me, editors: [], local };
     return this.panel.webview.postMessage(out);
   }
 
   dispose(): void {
-    this.link.dispose();
     for (const u of this.unsubscribes) u();
     for (const d of this.disposables) d.dispose();
   }
