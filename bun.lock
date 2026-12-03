@@ -10,7 +10,7 @@
       },
       "devDependencies": {
         "@types/node": "^20.0.0",
-        "@types/vscode": "^1.88.0",
+        "@types/vscode": "^1.93.0",
         "@types/ws": "^8.5.0",
         "@typescript-eslint/parser": "^8.60.0",
         "@vscode/codicons": "^0.0.45",

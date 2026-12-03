@@ -68,7 +68,7 @@ computer cannot serve), install the platform workspace VSIX in it, for example f
 "postCreateCommand": "code --install-extension /workspaces/.vsix/remote-workspace-linux-arm64.vsix"
 ```
 
-or, once published to the Marketplace, `"customizations": {"vscode": {"extensions": ["PatapscoAI.remote-workspace"]}}`,
+or, once published to the Marketplace, `"customizations": {"vscode": {"extensions": ["PatapscoAI.patapsco-remote-workspace"]}}`,
 which fetches the container's platform build by itself.
 
 **Install it locally, not into a remote.** The extension registers a remote

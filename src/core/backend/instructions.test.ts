@@ -7,12 +7,12 @@ describe('how to install a binary nobody could fetch', () => {
   it('names the build, how to pull it, and the remote\'s own cache path', () => {
     const doc = installInstructions({
       key: 'linux-x64', where: 'ssh-remote+build', manifest,
-      remoteCache: '/home/me/.vscode-server/data/User/globalStorage/patapscoai.remote-workspace/bin/0.1.0-g4290172b/linux-x64/zip-ties-client',
+      remoteCache: '/home/me/.vscode-server/data/User/globalStorage/patapscoai.patapsco-remote-workspace/bin/0.1.0-g4290172b/linux-x64/zip-ties-client',
       problems: ['the editor: offline', 'harbor.example/…: 401'],
     });
     expect(doc).toContain('oras pull --platform linux/amd64 harbor.example/patapsco.ai-bins-snapshots/zip-ties-client:0.1.0-g4290172b');
     expect(doc).toContain('zip-ties-client-linux-amd64.tar.gz');
-    expect(doc).toContain('/globalStorage/patapscoai.remote-workspace/bin/0.1.0-g4290172b/linux-x64/zip-ties-client');
+    expect(doc).toContain('/globalStorage/patapscoai.patapsco-remote-workspace/bin/0.1.0-g4290172b/linux-x64/zip-ties-client');
     expect(doc).toContain('`patapscoRemote.backend.directory`, laid out `linux-x64/zip-ties-client`');
     expect(doc).toContain('- the editor: offline');
   });

@@ -74,7 +74,7 @@ describe('finding the host binary', () => {
   it('a binary a platform VSIX carries comes first, checked by that build\'s own manifest', async () => {
     const ext = await tmp();
     const other = Buffer.from('#!/bin/sh\necho other build\n');
-    const own = path.join(ext, 'patapscoai.remote-workspace-0.2.0');
+    const own = path.join(ext, 'patapscoai.patapsco-remote-workspace-0.2.0');
     const sibling = path.join(ext, 'patapscoai.remote-0.3.0-linux-x64');
     await fs.mkdir(path.join(own, 'bin'), { recursive: true });
     await fs.writeFile(path.join(own, 'bin', 'manifest.json'), JSON.stringify(manifest));
@@ -84,7 +84,7 @@ describe('finding the host binary', () => {
     await fs.writeFile(path.join(sibling, 'bin', 'linux-x64', 'zip-ties-client'), other);
     await fs.mkdir(path.join(ext, 'someone.else-1.0.0', 'bin', 'linux-x64'), { recursive: true });
     const bundled = await siblingBundles(own);
-    expect(bundled.map((b) => path.basename(path.dirname(b.dir)))).toEqual(['patapscoai.remote-workspace-0.2.0', 'patapscoai.remote-0.3.0-linux-x64']);
+    expect(bundled.map((b) => path.basename(path.dirname(b.dir)))).toEqual(['patapscoai.patapsco-remote-workspace-0.2.0', 'patapscoai.remote-0.3.0-linux-x64']);
     const peer = async (): Promise<Uint8Array> => { throw new Error('not asked'); };
     const found = await findBinary(target, { manifest, bundled, cacheDir: await tmp(), peer });
     expect(found?.from).toBe('bundled');

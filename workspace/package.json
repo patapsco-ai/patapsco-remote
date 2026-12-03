@@ -1,8 +1,8 @@
 {
-  "name": "remote-workspace",
+  "name": "patapsco-remote-workspace",
   "displayName": "Patapsco Remote - Workspace",
   "description": "Starts zip-ties-client where this workspace's files are, so Patapsco agents work in them. Installed with Patapsco Remote.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "PatapscoAI",
   "license": "Apache-2.0",
   "icon": "icon.png",

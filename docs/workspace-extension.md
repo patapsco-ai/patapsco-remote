@@ -1,7 +1,7 @@
 # The workspace extension
 
 Patapsco Remote is two extensions. `PatapscoAI.remote` (the repo root) is the UI: the chat panel, the tree, settings
-and the remote authority resolver, which VS Code only allows on the UI side. `PatapscoAI.remote-workspace`
+and the remote authority resolver, which VS Code only allows on the UI side. `PatapscoAI.patapsco-remote-workspace`
 (`workspace/`, built from `src/workspace/`) is `extensionKind: ["workspace"]`: in a dev container, SSH or WSL window it
 runs in the remote extension host, beside the files. Its one job is starting `zip-ties-client host` there
 (`patapscoRemote.workspace.host`), so an agent's commands run with the remote's toolchain

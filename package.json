@@ -2,7 +2,7 @@
   "name": "remote",
   "displayName": "Patapsco Remote - Dev Pods & Agents",
   "description": "Chat with Zip Ties coding agents and lend them one or more of your workspaces, so one agent works across repositories. Also connects VS Code to Patapsco AI Platform dev pods.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "PatapscoAI",
   "license": "Apache-2.0",
   "icon": "assets/icon.png",
@@ -24,7 +24,7 @@
     "ui"
   ],
   "extensionPack": [
-    "PatapscoAI.remote-workspace"
+    "PatapscoAI.patapsco-remote-workspace"
   ],
   "capabilities": {
     "untrustedWorkspaces": {

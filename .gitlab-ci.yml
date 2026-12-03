@@ -14,7 +14,7 @@ include:
   # Version management
   - component: $CI_SERVER_FQDN/$CICD_PIPELINE_RESOURCES/cicd-components/simple-version@v1
     inputs:
-      base-version: "0.2.1"
+      base-version: "0.2.2"
       stage: semver
 
   # Distribute the platform .vsix files as one OCI artifact, target/dist/<os>/<arch>/ as zip-ties-client's bins
@@ -73,11 +73,11 @@ build:
     - |
       for t in darwin-arm64:darwin/arm64 darwin-x64:darwin/amd64 linux-arm64:linux/arm64 linux-x64:linux/amd64 \
                alpine-arm64:linux/arm64 alpine-x64:linux/amd64 win32-x64:windows/amd64; do
-        mkdir -p "target/dist/${t#*:}"; cp dist/vsix/*-"${t%%:*}".vsix remote-workspace-*.vsix "target/dist/${t#*:}/"
+        mkdir -p "target/dist/${t#*:}"; cp dist/vsix/*-"${t%%:*}".vsix patapsco-remote-workspace-*.vsix "target/dist/${t#*:}/"
       done
-    - for d in target/dist/*/*/; do mv "$d"/remote-workspace-[0-9]*.vsix "$d"/patapsco-remote-workspace.vsix; done
+    - for d in target/dist/*/*/; do mv "$d"/patapsco-remote-workspace-[0-9]*.vsix "$d"/patapsco-remote-workspace.vsix; done
     - cp remote-[0-9]*.vsix patapsco-remote.vsix
-    - cp remote-workspace-*.vsix patapsco-remote-workspace.vsix
+    - cp patapsco-remote-workspace-[0-9]*.vsix patapsco-remote-workspace.vsix
   artifacts:
     paths:
       - patapsco-remote.vsix

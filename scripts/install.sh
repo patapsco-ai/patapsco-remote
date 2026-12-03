@@ -12,7 +12,7 @@
 # Licensed under the Apache License, Version 2.0
 
 : "${EXTENSION_ID:="PatapscoAI.remote"}"
-: "${WORKSPACE_EXTENSION_ID:="PatapscoAI.remote-workspace"}"
+: "${WORKSPACE_EXTENSION_ID:="PatapscoAI.patapsco-remote-workspace"}"
 : "${VSIX_NAME:=""}"
 : "${USE_SUDO:="false"}"
 : "${DEBUG:="false"}"

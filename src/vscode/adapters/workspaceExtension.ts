@@ -7,7 +7,7 @@ import { debug, info, warn } from '../../log.js';
 
 const PROBE_WAITS_MS = [0, 1000, 3000, 10_000];
 const AFTER_INSTALL_WAITS_MS = [500, 1000, 2000, 4000, 8000];
-const WORKSPACE_ID = 'PatapscoAI.remote-workspace';
+const WORKSPACE_ID = 'PatapscoAI.patapsco-remote-workspace';
 
 let ctx: vscode.ExtensionContext | undefined;
 let pong: Pong | undefined;

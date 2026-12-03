@@ -65,7 +65,7 @@ export async function readBundle(extensionPath: string): Promise<Bundle | undefi
 }
 
 /** Bundles of this extension's builds installed beside `extensionPath` (the UI one or the workspace one, any version). */
-export async function siblingBundles(extensionPath: string, pattern = /^patapscoai\.remote(-workspace)?-\d/i): Promise<Bundle[]> {
+export async function siblingBundles(extensionPath: string, pattern = /^patapscoai\.(remote|(patapsco-)?remote-workspace)-\d/i): Promise<Bundle[]> {
   const root = path.dirname(extensionPath);
   const names = await fs.readdir(root).catch(() => [] as string[]);
   const found: Bundle[] = [];

@@ -73,9 +73,9 @@ web *ARGS:
 # The workspace extension, binary-less, which the UI one carries and installs into remotes
 [private]
 package-workspace:
-    rm -rf workspace/bin remote-workspace-*.vsix
+    rm -rf workspace/bin patapsco-remote-workspace-*.vsix
     cd workspace && {{ bunx }} @vscode/vsce package --no-dependencies --skip-license --out ..
-    cp remote-workspace-*.vsix out/remote-workspace.vsix
+    cp patapsco-remote-workspace-*.vsix out/remote-workspace.vsix
     sha256sum workspace/out/extension.js | cut -c1-12 > out/remote-workspace.build
 
 # One VSIX for every platform with no zip-ties-client in it (each machine pulls its own)
@@ -130,7 +130,7 @@ host-bins *ARGS:
 install-ext: package
     #!/usr/bin/env bash
     set -euo pipefail
-    ws=$(ls remote-workspace-*.vsix); ui=$(ls remote-[0-9]*.vsix)
+    ws=$(ls patapsco-remote-workspace-*.vsix); ui=$(ls remote-[0-9]*.vsix)
     if [ -n "${REMOTE_CONTAINERS:-}${SSH_CONNECTION:-}${WSL_DISTRO_NAME:-}" ]; then
       code --install-extension "$ws" --force
       echo "Installed $ws into this remote, where it serves agents. A remote refuses the UI extension;"
@@ -154,12 +154,12 @@ rebuild: clean compile
 
 # Publish to VS Code Marketplace
 publish: package
-    {{ bunx }} @vscode/vsce publish --packagePath remote-workspace-*.vsix
+    {{ bunx }} @vscode/vsce publish --packagePath patapsco-remote-workspace-*.vsix
     {{ bunx }} @vscode/vsce publish --allow-proposed-apis resolvers --packagePath remote-[0-9]*.vsix
 
 # Publish to Open VSX
 publish-ovsx: package
-    {{ if bun_ok == "1" { "bunx ovsx" } else { "npx --yes ovsx" } }} publish remote-workspace-*.vsix
+    {{ if bun_ok == "1" { "bunx ovsx" } else { "npx --yes ovsx" } }} publish patapsco-remote-workspace-*.vsix
     {{ if bun_ok == "1" { "bunx ovsx" } else { "npx --yes ovsx" } }} publish remote-[0-9]*.vsix
 
 # Lint the source

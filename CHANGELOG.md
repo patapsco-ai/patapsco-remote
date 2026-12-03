@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- **The workspace extension is `PatapscoAI.patapsco-remote-workspace`.** The Visual Studio Marketplace refused
+  `remote-workspace` (extension names are unique across all publishers). Open VSX keeps the 0.2.1 release under the
+  old name.
+
 ## 0.2.1
 
 - **Several workspaces, one agent.** Attach one or more workspaces to an agent's session: every window you open on a
