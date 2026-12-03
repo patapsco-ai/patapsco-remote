@@ -46,8 +46,10 @@ build:
   image: ${BUN_IMAGE}
   interruptible: true
   needs:
+    # set-version does not run on tag pipelines; the build reads its version from package.json
     - job: set-version
       artifacts: true
+      optional: true
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: on_success
