@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { warn } from '../log.js';
 import type { ZipTiesClient, ZtArtifact } from './api.js';
 
-const panels = new Map<string, vscode.WebviewPanel>();
+const panels = new Map<string, { panel: vscode.WebviewPanel; view: ArtifactsView }>();
 const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;
 const TEXT_KINDS = new Set(['text', 'code', 'json', 'markdown']);
 const IMAGE_KINDS = new Set(['image', 'svg']);
@@ -37,42 +37,48 @@ export async function showArtifacts(
   api: ZipTiesClient,
   sessionId: string,
   title?: string,
+  selectId?: string,
 ): Promise<void> {
   const key = `${api.host}/artifacts/${sessionId}`;
   const existing = panels.get(key);
-  if (existing) { existing.reveal(); return; }
+  if (existing) {
+    existing.panel.reveal();
+    if (selectId) await existing.view.show(selectId);
+    return;
+  }
   const panel = vscode.window.createWebviewPanel(
     'patapscoRemote.artifacts',
     title ? `Artifacts: ${title}` : 'Artifacts',
     vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
   );
-  panels.set(key, panel);
   const view_ = new ArtifactsView(api, sessionId, panel);
+  panels.set(key, { panel, view: view_ });
   panel.onDidDispose(() => { panels.delete(key); view_.dispose(); });
-  await view_.start();
+  view_.start(selectId);
 }
 
 /** One artifact a room's Files row points at, without a session-scoped listing. */
 export function showArtifact(extensionUri: vscode.Uri, api: ZipTiesClient, artifact: ZtArtifact): void {
   const key = `${api.host}/artifact/${artifact.id}`;
   const existing = panels.get(key);
-  if (existing) { existing.reveal(); return; }
+  if (existing) { existing.panel.reveal(); return; }
   const panel = vscode.window.createWebviewPanel(
     'patapscoRemote.artifacts',
     `Artifact: ${artifact.title || artifact.filename}`,
     vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
   );
-  panels.set(key, panel);
   const view_ = new ArtifactsView(api, undefined, panel, artifact);
+  panels.set(key, { panel, view: view_ });
   panel.onDidDispose(() => { panels.delete(key); view_.dispose(); });
-  void view_.start();
+  view_.start();
 }
 
 class ArtifactsView {
   private items: ZtArtifact[] = [];
   private selected?: string;
+  private last: Record<string, unknown> = {};
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -82,21 +88,22 @@ class ArtifactsView {
     private readonly seed?: ZtArtifact,
   ) {}
 
-  async start(): Promise<void> {
+  start(selectId?: string): void {
     this.panel.webview.html = artifactsHtml(nonce());
     this.disposables.push(this.panel.webview.onDidReceiveMessage((msg: { type: string; id?: string }) => {
-      if (msg.type === 'ready' || msg.type === 'refresh') { void this.load(this.selected); return; }
+      if (msg.type === 'ready') { void this.post(this.last); return; }
+      if (msg.type === 'refresh') { void this.load(this.selected); return; }
       if (msg.type === 'select' && msg.id) { void this.select(msg.id); return; }
       if (msg.type === 'save' && msg.id) { void this.save(msg.id); return; }
       if (msg.type === 'delete' && msg.id) { void this.remove(msg.id); return; }
     }));
-    if (this.seed) {
-      this.items = [this.seed];
-      this.selected = this.seed.id;
-      await this.preview(this.seed.id);
-      return;
-    }
-    await this.load();
+    void this.load(selectId);
+  }
+
+  /** Selects `id` (an artifact a chat's card opened), listing again when it is newer than the list. */
+  async show(id: string): Promise<void> {
+    if (this.items.some((a) => a.id === id)) await this.select(id);
+    else await this.load(id);
   }
 
   private async load(selectId?: string): Promise<void> {
@@ -125,21 +132,21 @@ class ArtifactsView {
 
   private async preview(id: string | undefined): Promise<void> {
     const rec = this.items.find((a) => a.id === id);
-    if (!rec) { await this.post({}); return; }
+    if (!rec) { await this.post({ items: this.items.map(view), selected: null, preview: null }); return; }
+    await this.post({ items: this.items.map(view), selected: view(rec), error: null, preview: previewable(rec) ? { kind: 'loading' } : { kind: 'none' } });
     try {
       if (!previewable(rec)) {
         await this.post({ items: this.items.map(view), selected: view(rec), preview: { kind: 'none' } });
         return;
       }
       const content = await this.api.artifactContent(rec.id);
+      if (this.selected !== rec.id) return;
       const preview = renderable(rec, content.mime, content.bytes);
       await this.post({ items: this.items.map(view), selected: view(rec), preview });
     } catch (err) {
-      await this.post({
-        items: this.items.map(view),
-        selected: view(rec),
-        error: err instanceof Error ? err.message : String(err),
-      });
+      warn(`artifact ${rec.id} preview: ${err instanceof Error ? err.message : String(err)}`);
+      if (this.selected !== rec.id) return;
+      await this.post({ items: this.items.map(view), selected: view(rec), preview: { kind: 'error', text: err instanceof Error ? err.message : String(err) } });
     }
   }
 
@@ -171,6 +178,7 @@ class ArtifactsView {
   }
 
   private post(payload: Record<string, unknown>): Thenable<boolean> {
+    this.last = { ...this.last, ...payload };
     return this.panel.webview.postMessage({ type: 'artifacts', ...payload });
   }
 
@@ -205,7 +213,7 @@ function nonce(): string {
 }
 
 /** One template literal with an inline script: escapes inside it must be doubled (see settingsHtml). */
-function artifactsHtml(n: string): string {
+export function artifactsHtml(n: string): string {
   return /*html*/ `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -264,10 +272,11 @@ function artifactsHtml(n: string): string {
     const box = document.getElementById('preview');
     const p = state.preview || {};
     if (!sel) { box.innerHTML = '<div class="empty">Select an artifact.</div>'; return; }
-    if (state.previewError) { box.innerHTML = '<div class="error">' + esc(state.previewError) + '</div>'; return; }
+    if (p.kind === 'loading') { box.innerHTML = '<div class="empty">Loading ' + esc(sel.filename) + ' (' + esc(size(sel.size)) + ')…</div>'; return; }
+    if (p.kind === 'error') { box.innerHTML = '<div class="error">Could not load the preview: ' + esc(p.text) + '</div>'; return; }
     if (p.kind === 'html') {
       box.innerHTML = '<iframe id="frame" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>';
-      const doc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\' data:; script-src \'unsafe-inline\' data: blob:; media-src data: blob:; font-src data:; connect-src \'none\'">' + p.text;
+      const doc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \\'none\\'; img-src data: blob:; style-src \\'unsafe-inline\\' data:; script-src \\'unsafe-inline\\' data: blob:; media-src data: blob:; font-src data:; connect-src \\'none\\'">' + p.text;
       objectUrl = URL.createObjectURL(new Blob([doc], { type: 'text/html' }));
       document.getElementById('frame').src = objectUrl;
     } else if (p.kind === 'image') {

@@ -54,13 +54,14 @@ export async function openZtArtifacts(
   serverHost: string,
   sessionId: string,
   title?: string,
+  artifactId?: string,
 ): Promise<void> {
   const { client, reason } = await reachZipTies(serverUrl);
   if (!client) {
     void vscode.window.showWarningMessage(`zip-ties is not reachable on ${serverHost}${reason ? `: ${reason}` : ''}.`);
     return;
   }
-  await showArtifacts(extensionUri, client, sessionId, title);
+  await showArtifacts(extensionUri, client, sessionId, title, artifactId);
 }
 
 export async function openZtTerminal(serverUrl: string, serverHost: string, sessionId: string, label: string): Promise<void> {

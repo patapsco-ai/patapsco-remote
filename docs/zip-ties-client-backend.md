@@ -109,5 +109,6 @@ action is checked against `policy/set` first and only then asked over `ui/consen
 only its binary, and for Linux and Alpine a `remote-workspace-<target>.vsix` with it, to install in a remote;
 `just package-all <dir>` does every target, and `just package-dev <zip-ties-client sha>` does all of it for a snapshot
 build. CI embeds the release in `zip-ties-client.release` from ghcr on the default branch and tags, and the snapshot in
-`zip-ties-client.tag` on branches and merge requests (`$ZTC_TAG` overrides either); a private ghcr package needs
+`zip-ties-client.tag` on branches and merge requests (`$ZTC_TAG` overrides either; a pin may name its channel,
+`internal:<tag>` for a zip-ties-client main build); a private ghcr package needs
 `GHCR_PULL_AUTH` (`user:token`) set in CI. It publishes the files laid out `target/dist/<os>/<arch>/`.

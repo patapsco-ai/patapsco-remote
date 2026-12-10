@@ -397,3 +397,12 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
 .agent-chat-tab-close { flex: none; width: 16px; height: 16px; line-height: 15px; text-align: center; border-radius: 3px; visibility: hidden; }
 .agent-chat-tab.active .agent-chat-tab-close, .agent-chat-tab:hover .agent-chat-tab-close { visibility: visible; }
 .agent-chat-tab-close:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }
+
+/* an artifact a tool published (zt-artifact:<id>), under its call */
+.agent-chat-artifact { margin: 0.35rem 0 0.15rem; border: 1px solid var(--vscode-panel-border); border-radius: 6px; overflow: hidden; background: var(--vscode-editorWidget-background, rgba(127,127,127,0.06)); max-width: 520px; }
+.agent-chat-artifact-thumb { display: block; width: 100%; padding: 0; border: 0; background: rgba(127,127,127,0.12); cursor: zoom-in; }
+.agent-chat-artifact-thumb img { display: block; max-width: 100%; max-height: 360px; margin: 0 auto; }
+.agent-chat-artifact-bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.5rem; }
+.agent-chat-artifact-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; }
+.agent-chat-artifact-meta { font-size: 0.8em; color: var(--vscode-descriptionForeground); white-space: nowrap; }
+.agent-chat-artifact-meta--error { color: var(--vscode-errorForeground); }

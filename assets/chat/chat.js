@@ -166,7 +166,40 @@
     const nl = s.indexOf('\n');
     return (nl < 0 ? s : s.slice(0, nl)).slice(0, 200);
   }
+  // What a tool published carries zt-artifact:<id> in its output (zip-ties 21): a card under the call, open or closed,
+  // its details and an image's thumbnail fetched once by the host with this server's credential.
+  const ART_REF = /zt-artifact:(art_[A-Za-z0-9]+)/g;
+  const artifacts = new Map();  // id → { meta, thumb, error } once the host answered; {} while asked
+  function artifactRefs(text) { return [...new Set([...String(text || '').matchAll(ART_REF)].map((m) => m[1]))]; }
+  function artifactCard(id) {
+    let a = artifacts.get(id);
+    if (!a) { a = {}; artifacts.set(id, a); vscode.postMessage({ type: 'artifact', id }); }
+    const m = a.meta || {};
+    const name = m.title || m.filename || id;
+    const meta = a.error ? a.error : a.meta ? [m.kind, m.size != null ? fmtBytes(m.size) : ''].filter(Boolean).join(' · ') : 'Loading…';
+    const thumb = a.thumb ? '<button type="button" class="agent-chat-artifact-thumb" data-zoom="' + esc(a.thumb) + '" title="Expand"><img src="' + esc(a.thumb) + '" alt="' + esc(name) + '"></button>' : '';
+    return '<div class="agent-chat-artifact">' + thumb +
+      '<div class="agent-chat-artifact-bar"><span class="agent-chat-artifact-name">' + icon('files') + esc(name) + '</span>' +
+      '<span class="agent-chat-artifact-meta' + (a.error ? ' agent-chat-artifact-meta--error' : '') + '">' + esc(meta) + '</span>' +
+      '<button type="button" class="agent-chat-chip-btn" data-act="openArtifact" data-aid="' + esc(id) + '">Open</button></div></div>';
+  }
+  // An image or a sound a tool answered with (c.media: type and size): its bytes are asked of the host once, when the
+  // card is first opened.
+  const toolMedia = new Map();  // tid#i → data URL ('' while asked)
+  function toolMediaHtml(c, m, i) {
+    const key = c.id + '#' + i;
+    if (!toolMedia.has(key)) { toolMedia.set(key, ''); vscode.postMessage({ type: 'toolMedia', tid: c.id, i }); }
+    const url = toolMedia.get(key);
+    return url ? mediaHtml(url, mediaKind(m.mime), c.name || 'tool')
+      : '<div class="agent-chat-artifact-meta">Loading ' + esc(m.mime) + ' · ' + esc(fmtBytes(m.size || 0)) + '…</div>';
+  }
+  function fmtBytes(n) { const u = ['B', 'KB', 'MB', 'GB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; }
   function renderToolCard(c) {
+    const refs = c.status === 'error' ? [] : artifactRefs(c.result);
+    const card = renderToolCardOnly(c);
+    return refs.length ? card + refs.map(artifactCard).join('') : card;
+  }
+  function renderToolCardOnly(c) {
     const status = c.status || (c.result ? 'done' : 'running');
     const key = c.id ? 'tool:' + c.id : '';
     const open = foldOpen(key, status === 'running' || status === 'error');
@@ -183,6 +216,7 @@
     if (argsText) body += '<div class="agent-chat-toolcard-label">Input</div><pre class="agent-chat-toolcard-block">' + esc(argsText) + '</pre>';
     if (resultText) body += '<div class="agent-chat-toolcard-label">Output' + (c.resultSize ? ' · ' + c.resultSize.toLocaleString() + ' chars <button type="button" class="agent-chat-chip-btn" data-act="toolOutput" data-tid="' + esc(c.id) + '">Open full output</button>' : '') + '</div><pre class="agent-chat-toolcard-block">' + esc(resultText) + '</pre>';
     if (media) body += '<div class="agent-chat-toolcard-label">Media</div>' + mediaHtml('data:' + media.mime + ';base64,' + media.b64, mediaKind(media.mime), c.name || 'tool');
+    if (c.media && c.media.length && c.id) body += '<div class="agent-chat-toolcard-label">Media</div>' + c.media.map((m, i) => toolMediaHtml(c, m, i)).join('');
     return toolCardShell(c, status, key, open, summary, body);
   }
   function closedSummary(c) {
@@ -1159,6 +1193,7 @@
     else if (act === 'installWorkspace') { e.stopPropagation(); vscode.postMessage({ type: 'installWorkspace' }); }
     else if (act === 'dismissOffer' || act === 'neverOffer') { e.stopPropagation(); vscode.postMessage({ type: 'dismissWorkspaceOffer', forever: act === 'neverOffer' }); }
     else if (act === 'reloadWindow') { e.stopPropagation(); vscode.postMessage({ type: 'reloadWindow' }); }
+    else if (act === 'openArtifact') { e.stopPropagation(); vscode.postMessage({ type: 'openArtifact', id: el.dataset.aid, sessionId: state.sessionId }); }
     else if (act === 'toolOutput') { e.stopPropagation(); vscode.postMessage({ type: 'toolOutput', tid: el.dataset.tid }); }
     else if (act === 'askMenu') { e.stopPropagation(); showAsk = !showAsk; render(); }
     else if (act === 'setAsk') { e.stopPropagation(); showAsk = false; vscode.postMessage({ type: 'setAsk', mode: el.dataset.mode }); render(); }
@@ -1266,6 +1301,14 @@
       state = Object.assign({}, msg.state, { messages });
       patchDue.clear();
       switchDraft(prev, state);
+      render();
+    }
+    else if (msg.type === 'toolMedia') {
+      toolMedia.set(msg.tid + '#' + msg.i, msg.dataUrl || '');
+      render();
+    }
+    else if (msg.type === 'artifact') {
+      artifacts.set(msg.id, { meta: msg.meta || null, thumb: msg.thumb || '', error: msg.error || '' });
       render();
     }
     else if (msg.type === 'patch') {

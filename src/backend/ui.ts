@@ -62,6 +62,8 @@ interface Open {
   host?: string;
   sessionId: string;
   title?: string;
+  /** artifacts: the one a chat's artifact card opened */
+  artifactId?: string;
 }
 
 function hostOf(serverUrl: string): string {
@@ -121,7 +123,7 @@ export function registerUiHandlers(host: HostClient, ctx: vscode.ExtensionContex
   host.handle('ui/open', async (p) => {
     const o = p as Open;
     const serverHost = o.host || hostOf(o.server);
-    if (o.surface === 'artifacts') await openZtArtifacts(ctx.extensionUri, o.server, serverHost, o.sessionId, o.title);
+    if (o.surface === 'artifacts') await openZtArtifacts(ctx.extensionUri, o.server, serverHost, o.sessionId, o.title, o.artifactId);
     else if (o.surface === 'terminal') await openZtTerminal(o.server, serverHost, o.sessionId, o.title || 'agent');
     return {};
   });
