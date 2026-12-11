@@ -15,6 +15,7 @@ import { error as logError, debug, info } from './log.js';
 import { byActivity, isListedChat, sessionTitle, windowLabel, type ZipTiesClient, type ZtCollab, type ZtDeployment, type ZtGroup, type ZtSession } from './zipties/api.js';
 import { feedFor } from './zipties/feed.js';
 import { reachZipTies } from './zipties/resolve.js';
+import { sharedAppChildren, ZtPortItem, ZtPortNote, ZtSharedAppsItem } from './zipties/sharedApps.js';
 
 /**
  * Three-category tree:
@@ -65,7 +66,10 @@ export type TreeNode =
   | ZtAgentItem
   | ZtChatItem
   | ZtGroupItem
-  | ZtCollabItem;
+  | ZtCollabItem
+  | ZtSharedAppsItem
+  | ZtPortItem
+  | ZtPortNote;
 
 
 const ZT_TOPICS = ['deployments', 'sessions', 'groups', 'collabs'];
@@ -107,7 +111,12 @@ export class PatapscoRemoteTreeProvider implements vscode.TreeDataProvider<TreeN
     if (element instanceof ChildPodItem) return [];
     if (element instanceof AgentWorkspaceItem) return [];
     if (element instanceof ZtChatItem || element instanceof ZtCollabItem) return [];
-    if (element instanceof ZtGroupItem) return element.threads.map((t) => new ZtGroupItem(t, [], element.serverUrl, element.serverHost));
+    if (element instanceof ZtPortItem || element instanceof ZtPortNote) return [];
+    if (element instanceof ZtSharedAppsItem) return sharedAppChildren(element);
+    if (element instanceof ZtGroupItem) {
+      const threads = element.threads.map((t) => new ZtGroupItem(t, [], element.serverUrl, element.serverHost));
+      return element.group.parent_id ? threads : [...threads, new ZtSharedAppsItem({ groupId: element.group.id }, element.serverUrl, element.serverHost)];
+    }
 
     // ── DevPodItem: cluster → child pods; single-pod → leaf ──────────
     if (element instanceof DevPodItem) {
@@ -122,7 +131,10 @@ export class PatapscoRemoteTreeProvider implements vscode.TreeDataProvider<TreeN
     }
 
     if (element instanceof ZtAgentItem) {
-      return element.chats.map((c) => new ZtChatItem(c, element.agent, element.serverUrl, element.serverHost));
+      return [
+        ...element.chats.map((c) => new ZtChatItem(c, element.agent, element.serverUrl, element.serverHost)),
+        new ZtSharedAppsItem({ deploymentId: element.agent.id }, element.serverUrl, element.serverHost),
+      ];
     }
 
     // ── CategoryItem: list the category's resources for that server ─
@@ -494,7 +506,7 @@ export class ZtAgentItem extends vscode.TreeItem {
     public readonly serverHost: string,
     public readonly terminal = false,
   ) {
-    super(agent.name, chats.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+    super(agent.name, vscode.TreeItemCollapsibleState.Collapsed);
     this.id = `zt-agent:${serverHost}:${agent.id}`;
     this.contextValue = (agent.status === 'ready' ? 'zt-agent-ready' : 'zt-agent') + (terminal ? '-terminal' : '');
     this.description = `${agent.entry_id} · ${agent.status}`;
@@ -534,7 +546,7 @@ export class ZtGroupItem extends vscode.TreeItem {
     public readonly serverUrl: string,
     public readonly serverHost: string,
   ) {
-    super(group.name || group.id, threads.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+    super(group.name || group.id, threads.length || !group.parent_id ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
     this.id = `zt-group:${serverHost}:${group.id}`;
     this.contextValue = 'zt-group';
     const handles = group.members.map((m) => `@${m.handle}`).join(' ');

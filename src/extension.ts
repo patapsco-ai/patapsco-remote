@@ -14,6 +14,7 @@ import {
   type TreeNode,
 } from './tree.js';
 import { openGroupPanel } from './zipties/groupPanel.js';
+import { registerSharedApps } from './zipties/sharedApps.js';
 import { sessionTitle } from './zipties/api.js';
 import { getServerUrls, initCredentialStore, findCredential, findCredentialByHost } from './credentials.js';
 import { DevPodClient, WorkspaceClient } from './api.js';
@@ -61,6 +62,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const treeProvider = new PatapscoRemoteTreeProvider();
   context.subscriptions.push(treeProvider);
   void registerTreeViewWhenReady(context, treeProvider);
+  registerSharedApps(context, () => treeProvider.refresh());
 
   const projectsProvider = new ProjectsTreeProvider();
   context.subscriptions.push(projectsProvider, projectDocumentProvider());

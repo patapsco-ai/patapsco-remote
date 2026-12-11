@@ -178,6 +178,30 @@
         "title": "Refresh Projects",
         "category": "Patapsco Remote",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "patapscoRemote.zt.port.open",
+        "title": "Open Shared App",
+        "category": "Patapsco Remote",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "patapscoRemote.zt.port.copy",
+        "title": "Copy Shared App Link",
+        "category": "Patapsco Remote",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "patapscoRemote.zt.port.stop",
+        "title": "Stop Forwarding Here",
+        "category": "Patapsco Remote",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "patapscoRemote.zt.port.unshare",
+        "title": "Close Share",
+        "category": "Patapsco Remote",
+        "icon": "$(close)"
       }
     ],
     "viewsContainers": {
@@ -350,6 +374,44 @@
           "command": "patapscoRemote.zt.openGroup",
           "when": "view == patapscoRemote.list && viewItem == zt-group",
           "group": "inline"
+        },
+        {
+          "command": "patapscoRemote.zt.port.open",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-port(-open)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "patapscoRemote.zt.port.copy",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-port(-open)?$/",
+          "group": "1_port@2"
+        },
+        {
+          "command": "patapscoRemote.zt.port.stop",
+          "when": "view == patapscoRemote.list && viewItem == zt-port-open",
+          "group": "inline@2"
+        },
+        {
+          "command": "patapscoRemote.zt.port.unshare",
+          "when": "view == patapscoRemote.list && viewItem =~ /^zt-port(-open)?$/",
+          "group": "1_port@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "patapscoRemote.zt.port.open",
+          "when": "false"
+        },
+        {
+          "command": "patapscoRemote.zt.port.copy",
+          "when": "false"
+        },
+        {
+          "command": "patapscoRemote.zt.port.stop",
+          "when": "false"
+        },
+        {
+          "command": "patapscoRemote.zt.port.unshare",
+          "when": "false"
         }
       ]
     },

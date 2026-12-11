@@ -406,3 +406,7 @@ button .agent-chat-codicon { width: 16px; height: 16px; }
 .agent-chat-artifact-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 0.3rem; }
 .agent-chat-artifact-meta { font-size: 0.8em; color: var(--vscode-descriptionForeground); white-space: nowrap; }
 .agent-chat-artifact-meta--error { color: var(--vscode-errorForeground); }
+.agent-chat-portcard { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.3rem; padding: 0.35rem 0.5rem; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--vscode-textLink-foreground); border-radius: 6px; }
+.agent-chat-portcard-line { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.agent-chat-portcard-actions { display: inline-flex; gap: 0.3rem; }
+.agent-chat-portcard-error { flex-basis: 100%; color: var(--vscode-errorForeground); font-size: 0.85em; }

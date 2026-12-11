@@ -136,7 +136,7 @@ export class WebChatSession {
     host.handle('ui/confirm', () => ({ ok: true }));
     host.handle('ui/readOpen', () => ({ text: null }));
     host.handle('ui/notify', (p) => { warn(String((p as { message?: string })?.message ?? '')); return {}; });
-    for (const quiet of ['ui/openText', 'ui/open', 'ui/workspace', 'ui/reveal', 'ui/state', 'ui/setBypass', 'ui/setShared']) {
+    for (const quiet of ['ui/openText', 'ui/openExternal', 'ui/open', 'ui/workspace', 'ui/reveal', 'ui/state', 'ui/setBypass', 'ui/setShared']) {
       host.handle(quiet, () => ({}));
     }
   }

@@ -5,6 +5,7 @@ import type { ConsentAnswer, ConsentRequest } from '../core/consent.js';
 import { consentPolicy, setBypass, setWorkspaceShared, WorkspaceConsent, type BypassScope } from '../vscode/adapters/localConsent.js';
 import { localRoots } from '../vscode/adapters/localAccess.js';
 import { openZtArtifacts, openZtTerminal } from '../chatPanel.js';
+import { reachable } from '../zipties/reachable.js';
 import { saveWindowState } from './host.js';
 
 interface PermissionOption {
@@ -125,6 +126,12 @@ export function registerUiHandlers(host: HostClient, ctx: vscode.ExtensionContex
     const serverHost = o.host || hostOf(o.server);
     if (o.surface === 'artifacts') await openZtArtifacts(ctx.extensionUri, o.server, serverHost, o.sessionId, o.title, o.artifactId);
     else if (o.surface === 'terminal') await openZtTerminal(o.server, serverHost, o.sessionId, o.title || 'agent');
+    return {};
+  });
+
+  host.handle('ui/openExternal', async (p) => {
+    const { url } = p as { url: string };
+    if (/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) await vscode.env.openExternal(await reachable(url));
     return {};
   });
 

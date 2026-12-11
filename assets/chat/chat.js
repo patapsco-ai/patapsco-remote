@@ -219,6 +219,27 @@
     if (c.media && c.media.length && c.id) body += '<div class="agent-chat-toolcard-label">Media</div>' + c.media.map((m, i) => toolMediaHtml(c, m, i)).join('');
     return toolCardShell(c, status, key, open, summary, body);
   }
+  // zip-ties plan 91 §3: a tool call naming `zt-port:prt_…` shares an app; its card opens it on this computer.
+  const portCards = new Map();
+  function portIdsOf(c) {
+    return [...new Set([...String(c.result || '').matchAll(/zt-port:(prt_[0-9a-z]+)/g)].map((m) => m[1]))];
+  }
+  function portCardHtml(id) {
+    let p = portCards.get(id);
+    if (!p) { p = { loading: true }; portCards.set(id, p); vscode.postMessage({ type: 'port', op: 'info', id }); }
+    const btn = (op, label, title) => '<button type="button" class="agent-chat-chip-btn" data-act="port" data-op="' + op + '" data-id="' + esc(id) + '" title="' + esc(title) + '"' + (p.busy ? ' disabled' : '') + '>' + esc(label) + '</button>';
+    const name = '"' + (p.name || id) + '"' + (p.port ? ' · port ' + p.port : '');
+    let line = 'Shared app ' + esc(name), actions = '';
+    if (p.loading) line = 'Shared app ' + esc(id) + ' …';
+    else if (p.closed) line += ' · closed';
+    else {
+      if (p.url) line += ' · open here at ' + esc(p.url);
+      actions = (p.url ? btn('open', 'Open', 'Open it in your browser') + btn('close', 'Stop here', 'Stop forwarding it to this computer')
+        : btn('open', 'Open shared app', 'Forward it to this computer and open it')) + btn('unshare', 'Close share', 'Stop sharing it, for everyone');
+    }
+    return '<div class="agent-chat-portcard" data-port="' + esc(id) + '"><span class="agent-chat-portcard-line">' + line + '</span>' +
+      (p.error ? '<span class="agent-chat-portcard-error">' + esc(p.error) + '</span>' : '') + (actions ? '<span class="agent-chat-portcard-actions">' + actions + '</span>' : '') + '</div>';
+  }
   function closedSummary(c) {
     const r = String(c.result || '');
     if (r.charAt(0) === '{' && r.length < 4096) {
@@ -254,7 +275,9 @@
     const args = parseLooseJSON(c.arguments);
     const meta = { title: 'Tool · ' + (c.name || 'tool'), started: c.startedAt, ended: c.endedAt, status: st,
       input: args && typeof args === 'object' ? Object.keys(args).join(', ') : '', output: c.resultSize || (c.result ? String(c.result).length : 0), id: c._trail ? '' : c.id };
-    return { kind: 'tool', live, failed, dot: live ? 'is-live' : failed ? 'is-bad' : 'is-ok', meta, get html() { return '<div class="agent-chat-toolcalls">' + renderToolCard(c) + '</div>'; } };
+    const ports = portIdsOf(c);
+    return { kind: 'tool', live, failed, dot: live ? 'is-live' : failed ? 'is-bad' : 'is-ok', meta, ports, grouped: false,
+      get html() { return '<div class="agent-chat-toolcalls">' + renderToolCard(c) + (this.grouped ? '' : ports.map(portCardHtml).join('')) + '</div>'; } };
   }
   function thinkPiece(t, m, n, live, open) {
     const key = 'think:' + m.id + ':' + n;
@@ -364,6 +387,10 @@
   }
   function workHtml(run, m, key, atEnd) {
     const tools = run.filter((p) => p.kind === 'tool');
+    tools.forEach((p) => { p.grouped = true; });
+    // a shared app stays in sight when its tool call folds away
+    const ports = [...new Set(tools.flatMap((p) => p.ports || []))];
+    const portCards = ports.length ? '<div class="agent-chat-toolcalls">' + ports.map(portCardHtml).join('') + '</div>' : '';
     const failed = tools.filter((p) => p.failed).length;
     const live = !!m._streaming && (atEnd || run.some((p) => p.live));
     const what = tools.length ? tools.length + ' tool call' + (tools.length === 1 ? '' : 's') : run.length + ' thoughts';
@@ -372,7 +399,7 @@
     return rowHtml({ dot: live ? 'is-live' : failed ? 'is-bad' : 'is-ok', meta, html: '<details class="agent-chat-work' + (live ? ' is-live' : '') + '" data-work="' + esc(key) + '"' + (workOpen.has(key) ? ' open' : ' data-lazy') + '>' +
       '<summary><span class="agent-chat-work-icon' + (live ? ' spin' : '') + '">' + icon(live ? 'arrow-path' : 'command-line') + '</span>' +
       '<b>' + (live ? 'Working' : 'Worked') + '</b><span class="sub"> · ' + what + (failed ? ' · ' + failed + ' failed' : '') + '</span></summary>' +
-      '<div class="agent-chat-work-body">' + (workOpen.has(key) ? run.map((p, i) => rowHtml(p, key + '.' + i)).join('') : '') + '</div></details>' }, key);
+      '<div class="agent-chat-work-body">' + (workOpen.has(key) ? run.map((p, i) => rowHtml(p, key + '.' + i)).join('') : '') + '</div></details>' + portCards }, key);
   }
   /** zip-ties' work groups: two or more tool calls and thoughts in a row fold until the agent speaks to you. */
   function assistantHtml(m) {
@@ -1194,6 +1221,7 @@
     else if (act === 'dismissOffer' || act === 'neverOffer') { e.stopPropagation(); vscode.postMessage({ type: 'dismissWorkspaceOffer', forever: act === 'neverOffer' }); }
     else if (act === 'reloadWindow') { e.stopPropagation(); vscode.postMessage({ type: 'reloadWindow' }); }
     else if (act === 'openArtifact') { e.stopPropagation(); vscode.postMessage({ type: 'openArtifact', id: el.dataset.aid, sessionId: state.sessionId }); }
+    else if (act === 'port') { e.stopPropagation(); const p = portCards.get(el.dataset.id); if (p) p.busy = true; vscode.postMessage({ type: 'port', op: el.dataset.op, id: el.dataset.id }); render(); }
     else if (act === 'toolOutput') { e.stopPropagation(); vscode.postMessage({ type: 'toolOutput', tid: el.dataset.tid }); }
     else if (act === 'askMenu') { e.stopPropagation(); showAsk = !showAsk; render(); }
     else if (act === 'setAsk') { e.stopPropagation(); showAsk = false; vscode.postMessage({ type: 'setAsk', mode: el.dataset.mode }); render(); }
@@ -1311,6 +1339,7 @@
       artifacts.set(msg.id, { meta: msg.meta || null, thumb: msg.thumb || '', error: msg.error || '' });
       render();
     }
+    else if (msg.type === 'portCard') { portCards.set(msg.id, msg.card || {}); render(); }
     else if (msg.type === 'patch') {
       if (msg.sessionId && state.sessionId && msg.sessionId !== state.sessionId) return;
       const i = state.messages.findIndex((m) => m.id === msg.message.id);

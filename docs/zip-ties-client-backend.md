@@ -66,6 +66,7 @@ first frame, or a wrong token, closes the socket with 4401.
 | `chat/message` | `{panel, msg}`: what the chat webview posted, verbatim (`resync` included) |
 | `chat/detach` | `{panel}` |
 | `chat/command` | `{op: open-thread\|new-chat\|open-chat, server, deployment, sessionId?}`: the tree's actions |
+| `ports/list` · `ports/open` · `ports/close` · `ports/unshare` · `ports/forwards` | a shared app opened on this computer; the wire is zip-ties-client's docs/shared-apps.md |
 | `policy/set` | `{permissionPolicy, editorAccess: full\|read\|off, acpCwd?, shared: {agentKey: bool}, detached: [agentKey], consent: ConsentPolicy}`; sharing is on for an agent unless `detached` names it (`shared` lists the agents the servers listed) |
 
 ### Host → extension
@@ -76,6 +77,8 @@ first frame, or a wrong token, closes the socket with 4401.
 | `ui/consent` | `{agentKey, agent?, sessionId, request: ConsentRequest}` → `ConsentAnswer`; only when `policy/set` does not already allow it; unanswered in 5 min is a denial |
 | `ui/confirm` | `{message, action, detail?}` → `{ok}` |
 | `ui/openText` | `{content, language}` |
+| `ui/openExternal` | `{url}`: a shared app opened here (`http://127.0.0.1:<port>/`, nothing else is opened) |
+| `ports/forwards` | `{forwards, change}`: a shared app started or stopped forwarding here; the tree's Shared apps redraw |
 | `ui/open` | `{surface: artifacts\|terminal, server, host, sessionId, title}` |
 | `ui/workspace` | `{action: reload}` |
 | `ui/reveal` | `{}`: bring the chat forward (a question arrived) |
@@ -93,8 +96,12 @@ its chats still open. A window's chats, tabs and selection are its own; servers,
 The chat engine is the host's (`src/host/chat/` in zip-ties-client): sessions, replay, the queue, permissions,
 questions, the clients roster and reconnects. A panel's `state` and the `patch` wire are what `assets/chat/` reads
 (docs/chat-wire.md). What only VS Code can do comes back as `ui/*`: Delete's confirmation, Open full output, the
-artifacts and terminal surfaces, the consent modal (`Allow once`, `Allow this session`, `Always…`, `Bypass
+artifacts and terminal surfaces, a shared app opened in the browser, the consent modal (`Allow once`, `Allow this session`, `Always…`, `Bypass
 permissions`, `Show diff…`).
+
+A tool call whose output names `zt-port:prt_…` (zip-ties plan 91) gets a card under it: the panel posts `{type:
+"port", op: info|open|close|unshare, id}`, the host answers `{type: "portCard", id, card: {name, port, url?, closed?,
+error?}}`. Open forwards it to 127.0.0.1, notes the address in the chat and sends `ui/openExternal`.
 
 A chat whose window shares its folder advertises `fs`, `terminal`, `zip-ties/fs.sendFile`, `zip-ties/host` and
 egress, and serves them in the host: files under the window's folders only, commands as process groups (killed with

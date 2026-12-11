@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Shared apps.** When an agent shares an app it serves (and you said yes), its card in the chat has **Open shared
+  app**: zip-ties-client forwards it to `127.0.0.1` on this computer, puts the address in the chat and opens it. Stop
+  here and Close share are on the card too. Agents and huddles in the sidebar list their **Shared apps** (open, copy
+  link, stop here, close share). Needs a zip-ties-client with `ports/*`.
+
 ## 0.2.2
 
 - **The workspace extension is `PatapscoAI.patapsco-remote-workspace`.** The Visual Studio Marketplace refused
